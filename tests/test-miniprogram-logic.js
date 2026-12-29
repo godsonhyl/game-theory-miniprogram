@@ -5060,6 +5060,11 @@ while (guard++ < 400) {
     ok(/opponentFoldFreq = this\._humanPostFold \/ postTotal/.test(tableSrc),
       '样本≥3 折算翻后弃牌率 _humanPostFold/postTotal');
     ok(/opponentFoldFreq,/.test(tableSrc), 'aiDecide ctx 透传 opponentFoldFreq');
+    // 阶段五：翻后加注率（侵略性）反制
+    ok(/let opponentAggro = null/.test(tableSrc), 'scheduleAI 翻后加注率默认 null');
+    ok(/opponentAggro = this\._humanPostRaise \/ postTotal/.test(tableSrc),
+      '样本≥3 折算翻后加注率 _humanPostRaise/postTotal');
+    ok(/opponentAggro,/.test(tableSrc), 'aiDecide ctx 透传 opponentAggro');
 
     // ---- B1 位置因子行动序位（玩家审视 2026-10-17）----
     // 静态守卫：旧口径（seat 序差直接映射）必须退役，新口径走 rank/lateness 归一。

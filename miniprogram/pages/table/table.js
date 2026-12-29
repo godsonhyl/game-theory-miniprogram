@@ -6029,6 +6029,7 @@ Page({
         let aiStyle = p.style;
         let opponentTendency = null;
         let opponentFoldFreq = null;
+        let opponentAggro = null;
         if (this.mode === 'ai' && this.level === 'expert' && this._humanVpipHands >= 3) {
           const humanVpip = this._humanVpipCount / this._humanVpipHands;
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
@@ -6036,7 +6037,11 @@ Page({
           opponentTendency = humanVpip;
           // 阶段四：翻后弃牌率（样本≥3）作为诈唬反制信号——易弃牌的对手多诈唬。
           const postTotal = this._humanPostFold + this._humanPostCall + this._humanPostRaise;
-          if (postTotal >= 3) opponentFoldFreq = this._humanPostFold / postTotal;
+          if (postTotal >= 3) {
+            opponentFoldFreq = this._humanPostFold / postTotal;
+            // 阶段五：翻后加注率（侵略性）——侵略高的对手少半诈唬、边缘跟注收紧。
+            opponentAggro = this._humanPostRaise / postTotal;
+          }
         }
         const d = P.aiDecide({
           hole: p.hole,
@@ -6060,6 +6065,8 @@ Page({
           opponentTendency,
           // 阶段四：翻后弃牌率（0~1），样本不足为 null；越高越易被推走，诈唬越划算
           opponentFoldFreq,
+          // 阶段五：翻后加注率（0~1），样本不足为 null；侵略高则少诈唬、边缘跟注收紧
+          opponentAggro,
           // 翻后蒙特卡洛的 rng 种子必须可复现（玩家审视 2026-10-17）：aiDecide 内部
           // 翻后 quickEquity 用本 rng 发牌，种子含 handNo+seat+第 n 次决策 → 同局
           // 回放时 AI 分叉路径逐位还原。翻后每次决策递增 aiStep，避免同手同座位

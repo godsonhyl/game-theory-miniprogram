@@ -1347,6 +1347,19 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
     if (P.aiDecide(foldCtx(0.1, i)).action === 'raise') foldLo++;
   }
   ok(foldHi >= foldLo, '高翻后弃牌率诈唬加注 ≥ 低弃牌率（' + foldHi + ' vs ' + foldLo + '）');
+
+  // —— 阶段五：翻后加注率越高，对手越侵略，我方半诈唬加注越少 ——
+  const aggroCtx = (ag, i) => ({
+    hole: drawHole, board: drawBoard, pot: 200, toCall: 80, stack: 800, currentBet: 80,
+    numActive: 2, positionFactor: 0.5, style: bluffStyle, minRaiseTo: 160, maxRaiseTo: 880, canRaise: true,
+    bb: 20, opponentTendency: 0.5, opponentFoldFreq: 0.5, opponentAggro: ag, rng: P.createRng('agg-' + ag + '-' + i)
+  });
+  let aggroHi = 0, aggroLo = 0;
+  for (let i = 0; i < 150; i++) {
+    if (P.aiDecide(aggroCtx(0.9, i)).action === 'raise') aggroHi++;
+    if (P.aiDecide(aggroCtx(0.1, i)).action === 'raise') aggroLo++;
+  }
+  ok(aggroHi <= aggroLo, '高侵略对手半诈唬加注 ≤ 低侵略（' + aggroHi + ' vs ' + aggroLo + '）');
 }
 
 /* ⑧ 听牌术语正确性（新手可玩性 review 2026-10-19）。

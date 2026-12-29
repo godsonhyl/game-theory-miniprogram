@@ -912,6 +912,14 @@
     if (oppFoldFreq !== null) {
       oppBluffMul *= 0.8 + oppFoldFreq * 0.4;
     }
+    // 阶段五：翻后加注率（0~1，null 不调整）。侵略高的对手少半诈唬、边缘跟注收紧；
+    // 侵略低的对手可多施压。与弃牌率/翻前倾向乘子叠加，互不覆盖。
+    const oppAggro = (ctx.opponentAggro === undefined || ctx.opponentAggro === null)
+      ? null : Math.max(0, Math.min(1, ctx.opponentAggro));
+    if (oppAggro !== null) {
+      if (oppAggro > 0.35) { oppBluffMul *= 0.85; oppCallAdj += 0.02; }
+      else if (oppAggro < 0.15) { oppBluffMul *= 1.05; }
+    }
 
     if (toCall === 0) {
       if (valueTier > 0 || (draw.outs >= 8 && equity > 0.42)) {
