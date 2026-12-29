@@ -14,6 +14,8 @@
  */
 const path = require('path');
 const Module = require('module');
+// 测试统一放 tests/，小程序源码在 miniprogram/（MP 是源码根）
+const MP = path.join(__dirname, '..', 'miniprogram');
 
 let passes = 0;
 const failures = [];
@@ -294,7 +296,7 @@ Module.prototype.require = function (id) {
   if (id === './cloud') return { cloud: fakeCloud };
   return origRequire.apply(this, arguments);
 };
-const auth = require(path.join(__dirname, 'utils', 'auth.js')).auth;
+const auth = require(path.join(MP, 'utils', 'auth.js')).auth;
 Module.prototype.require = origRequire;
 
 (async () => {
@@ -474,7 +476,7 @@ Module.prototype.require = origRequire;
 
   /* ---------- auth.js 不再含 today()/grantRoomCards（服务端权威化收口） ---------- */
   {
-    const authSrc = require('fs').readFileSync(path.join(__dirname, 'utils', 'auth.js'), 'utf8');
+    const authSrc = require('fs').readFileSync(path.join(MP, 'utils', 'auth.js'), 'utf8');
     // today() 方法已删除；claimStatus 内联 todayStr 闭包仅供 dailyReady 乐观展示
     ok(!/this\.today\(\)/.test(authSrc) && !/auth\.today\(\)/.test(authSrc),
       'auth.js 不再暴露 today() 方法（客户端日期判定已收口）');
@@ -486,8 +488,8 @@ Module.prototype.require = origRequire;
   }
 
   const fs = require('fs');
-  const indexWxml = fs.readFileSync(path.join(__dirname, 'pages', 'index', 'index.wxml'), 'utf8');
-  const indexJs = fs.readFileSync(path.join(__dirname, 'pages', 'index', 'index.js'), 'utf8');
+  const indexWxml = fs.readFileSync(path.join(MP, 'pages', 'index', 'index.wxml'), 'utf8');
+  const indexJs = fs.readFileSync(path.join(MP, 'pages', 'index', 'index.js'), 'utf8');
   ok(indexWxml.indexOf('cards-add') >= 0, '首页房卡区有「+」入口');
   ok(indexWxml.indexOf('bindtap="onCardsTap"') >= 0, '房卡可点（onCardsTap）');
   ok(indexWxml.indexOf('获取房卡') >= 0, '存在「获取房卡」弹窗');
@@ -501,7 +503,7 @@ Module.prototype.require = origRequire;
     '弹窗按钮文案 ≤ 4 字（超长真机静默失败）');
 
   /* ---------- 战绩深化图表（方向 A）纯函数单测 ---------- */
-  const chartStats = require(path.join(__dirname, 'utils', 'chart-stats'));
+  const chartStats = require(path.join(MP, 'utils', 'chart-stats'));
 
   // ---- 空数组容错 ----
   eq(chartStats.computeWinRate([]), { chunks: [], overallPct: 0 },

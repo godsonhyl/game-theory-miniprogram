@@ -11,7 +11,8 @@
  * 检查手段：`new vm.Script(src)` —— 与 Node 加载该文件用的是同一套 V8 解析器，
  * 等价于 `node --check`，但能直接拿行号，无需为每个文件起子进程。
  *
- * 覆盖范围：miniprogram/** + core/*.js（引擎双副本都要过）。
+ * 覆盖范围：miniprogram/** + core/*.js（引擎双副本都要过）+ tests/*.js（2026-12-29
+ * 测试统一挪到 tests/ 后纳入，避免测试文件自身语法错误漏检）。
  * 注意：不覆盖 miniprogram_npm（第三方构建产物，体积大且不由我们维护）。
  */
 const fs = require('fs');
@@ -40,6 +41,7 @@ function collect(dir, acc) {
 const targets = [];
 collect(path.join(ROOT, 'miniprogram'), targets);
 collect(path.join(ROOT, 'core'), targets);
+collect(path.join(ROOT, 'tests'), targets);
 
 targets.sort().forEach(full => {
   const rel = path.relative(ROOT, full).replace(/\\/g, '/');

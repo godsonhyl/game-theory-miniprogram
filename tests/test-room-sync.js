@@ -12,6 +12,8 @@
  */
 const path = require('path');
 const Module = require('module');
+// 测试统一放 tests/，小程序源码在 miniprogram/（MP 是源码根）
+const MP = path.join(__dirname, '..', 'miniprogram');
 
 let passes = 0;
 const failures = [];
@@ -181,9 +183,9 @@ Module.prototype.require = function (id) {
   if (id === './cloud') return { cloud: fakeCloud };
   return origRequire.apply(this, arguments);
 };
-const roomSync = require(path.join(__dirname, 'utils', 'room-sync.js'));
+const roomSync = require(path.join(MP, 'utils', 'room-sync.js'));
 roomSync.configure({ db: fakeCloud.database });
-const tablePath = path.join(__dirname, 'pages', 'table', 'table.js');
+const tablePath = path.join(MP, 'pages', 'table', 'table.js');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const flush = async (n) => { for (let i = 0; i < (n || 6); i++) await sleep(0); };

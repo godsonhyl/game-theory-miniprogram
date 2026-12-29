@@ -5,7 +5,7 @@
  * 2026-10-17 起 SDK 以构建产物内联（miniprogram/utils/vendor/workbuddy-cloud-sdk.js），
  * 与小程序运行时加载的是同一份文件——不再依赖 node_modules / 「构建 npm」。
  */
-const SDK = './miniprogram/utils/vendor/workbuddy-cloud-sdk';
+const SDK = '../miniprogram/utils/vendor/workbuddy-cloud-sdk';
 let pass = 0;
 const fails = [];
 function ok(c, l) { if (c) pass++; else fails.push(l); }

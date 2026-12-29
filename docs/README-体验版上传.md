@@ -3,7 +3,7 @@
 > 已确认：**体验版不需要提审，也不需要版号**。这是与「正式发布」的本质区别。
 > 下面是把本项目跑成体验版的完整步骤。
 >
-> 📌 完整的打包 / 上传 / CI 说明见上级目录的 **`发布指引.md`**（含命令行上传与 zip 打包）。
+> 📌 完整的打包 / 上传 / CI 说明见同目录的 **`发布指引.md`**（含命令行上传与 zip 打包）。
 
 ---
 
@@ -54,9 +54,8 @@
 **自动化验证**（已在项目中提供，可随时跑）：
 
 ```bash
-cd poker
-node test-core.js                      # 引擎 128 项断言
-cd miniprogram && node test-miniprogram-logic.js   # 页面逻辑 25 项断言
+npm test                               # 全量 12 个脚本 / 2395 项断言
+node tests/test-core.js                # 引擎 291 项断言（或 npm run test:engine）
 ```
 
 ---
@@ -152,26 +151,23 @@ cd miniprogram && node test-miniprogram-logic.js   # 页面逻辑 25 项断言
 ## 八、目录速查
 
 ```
-poker/
-├── miniprogram/              ← 小程序源码
+game-theory-miniprogram/
+├── miniprogram/              ← 小程序源码（唯一上传源）
 │   ├── app.js / app.json / app.wxss / sitemap.json
-│   ├── core/poker-core.js   ← 与服务端共用的引擎
-│   ├── pages/
-│   │   ├── index/           首页
-│   │   ├── table/           牌桌（横屏）
-│   │   └── profile/         战绩
-│   ├── utils/auth.js        登录
-│   └── test-miniprogram-logic.js
+│   ├── core/poker-core.js   ← 与根目录共用的引擎（identical 拷贝）
+│   ├── pages/               ← index 首页 / table 牌桌 / profile 战绩 / replay 复盘 / puzzle 每日一题
+│   ├── utils/               ← cloud / auth / room-sync / bot-profiles / sfx / table-geometry …
+│   └── assets/spark.png
+├── tests/                    ← 全部测试（test-core.js / test-miniprogram-logic.js …）
+├── scripts/                  ← 校验脚本 + visual/ 视觉回归 + repro/ 历史复现
+├── prototype/                ← index.html 浏览器原型 + previews/ 历史预览
+├── docs/                     ← 全部文档（编码规范 / 服务端化蓝图 / 发布指引 / DEPLOY-体验版 …）
+├── core/poker-core.js        ← 引擎源文件（与 miniprogram/core/ 逐字节一致）
+├── migrations/               ← 云端 rpc 迁移 SQL
 ├── project.config.json       ← 开发者工具配置（miniprogramRoot 指向子目录）
-├── project.private.config.json
-├── pack.js                   打包脚本
-├── upload.js                 命令行上传脚本
-├── package.json              npm scripts
-├── 发布指引.md                ★ 完整打包与发布说明
-├── dist/                     打包产物
-├── core/poker-core.js       ← 引擎源文件
-├── index.html               ← 浏览器版原型
-└── test-core.js             ← 引擎测试
+├── pack.js / upload.js       ← 打包 / 命令行上传脚本
+├── package.json              ← npm scripts
+└── dist/                     ← 打包产物（gitignored）
 ```
 
-> 导入开发者工具时选 `poker` 目录即可。
+> 导入开发者工具时选 `poker`（本仓库根）目录即可。

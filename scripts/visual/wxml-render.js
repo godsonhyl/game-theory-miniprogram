@@ -9,7 +9,7 @@
  * 做法：不重写渲染逻辑，而是**复用小程序页面自己的 data**（跑页面 JS + mock
  * setData 拿到真实 data 快照），再把 WXML/WXSS 机械翻译成 HTML/CSS 交给浏览器
  * 截图。这样截图反映的就是真机的 data 与样式，而不是另写一套演示页面
- * （index.html 是自绘样式，没有 --uh / .felt，与小程序是两套东西，不能用来回归）。
+ * （prototype/index.html 是自绘样式，没有 --uh / .felt，与小程序是两套东西，不能用来回归）。
  *
  * 支持的 WXML 子集（够本项目的 table 页用）：
  *   - 插值 {{ expr }}（文本与属性位置）

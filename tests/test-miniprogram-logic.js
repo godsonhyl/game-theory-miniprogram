@@ -9,6 +9,8 @@
 const path = require('path');
 const Module = require('module');
 const fs = require('fs');
+// 测试统一放 tests/，小程序源码在 miniprogram/（MP 是源码根）
+const MP = path.join(__dirname, '..', 'miniprogram');
 
 let failures = [];
 let passes = 0;
@@ -57,8 +59,8 @@ let currentPage = null;
 global.Page = cfg => { currentPage = cfg; };
 
 /* ---------- 加载页面 ---------- */
-const tablePath = path.join(__dirname, 'pages', 'table', 'table.js');
-const P = require(path.join(__dirname, 'core', 'poker-core.js'));
+const tablePath = path.join(MP, 'pages', 'table', 'table.js');
+const P = require(path.join(MP, 'core', 'poker-core.js'));
 
 // 模拟 Page 生命周期
 const data = Object.assign({}, currentPage ? {} : {});
@@ -526,10 +528,10 @@ ok(dataStore.coachShow === true, 'AI 练习模式首手显示教练提示（发�
       '首次操作后本手教练提示收起并记入已提示手数，实际 ' + pageCtx._coachHandsSeen);
   }
   ok(/COACH_HANDS/.test(require('fs').readFileSync(
-    require('path').join(__dirname, 'pages/table/table.js'), 'utf8')),
+    require('path').join(MP, 'pages/table/table.js'), 'utf8')),
     '教练提示受 COACH_HANDS 手数上限约束（不再一手即永久消失）');
   const tipSrc = require('fs').readFileSync(
-    require('path').join(__dirname, 'pages/table/table.js'), 'utf8');
+    require('path').join(MP, 'pages/table/table.js'), 'utf8');
   /* 断言要落在**实际生效的文案**上，而不是扫描整个源码——源码注释里会引用
    * 旧文案作为「为什么改」的记录（本轮就引用了「看右侧」），扫描源码必然误报。
    * 直接读页面 data 里的 coachTip 值。 */
@@ -811,7 +813,7 @@ while (guard++ < 400) {
   // （下注额变动）恰好重新计算一次。
   {
     const adviceSrc = require('fs').readFileSync(
-      path.join(__dirname, 'pages', 'table', 'table.js'), 'utf8');
+      path.join(MP, 'pages', 'table', 'table.js'), 'utf8');
     const g = pageCtx.requireGame();
     const myTurnNow = g && !g.result && g.actionSeat === pageCtx.mySeat;
     // 静态守卫：缓存键存在 + 失效路径存在（离开我回合必须清 _adviceKey）
@@ -948,7 +950,7 @@ while (guard++ < 400) {
 
   // 语义守卫：锁死「单机不许在唯一真人站起后自动开局」这条判断还在
   const tableSrcReady = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'table', 'table.js'), 'utf8');
+    path.join(MP, 'pages', 'table', 'table.js'), 'utf8');
   ok(/const soleHumanStoodUp = this\.mode !== 'friend'/.test(tableSrcReady) &&
     /if \(!soleHumanStoodUp && seated\.length >= 2/.test(tableSrcReady),
     'autoStandUnready 里有「唯一真人站起则不自动开局」的判断（锁结构不锁数值）');
@@ -977,12 +979,12 @@ while (guard++ < 400) {
 
   /* ---------- 「站起退出本局」入口可见性（WXML 静态检查） ---------- */
   const wxmlSrc = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'table', 'table.wxml'), 'utf8');
+    path.join(MP, 'pages', 'table', 'table.wxml'), 'utf8');
   guardStandEntryVisibility(wxmlSrc);
 
   /* ---------- ⑧ 结算条改版（resultbar）：文档流布局，不遮牌 ---------- */
   const wxssSrc = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'table', 'table.wxss'), 'utf8');
+    path.join(MP, 'pages', 'table', 'table.wxss'), 'utf8');
   guardResultbarLayout(wxmlSrc, wxssSrc);
 
   /* ---------- ⑧b 结算单公共牌条：5 张（含河牌）必须装得下 ----------
@@ -1001,13 +1003,13 @@ while (guard++ < 400) {
 
   /* ---------- ⑩ 结算展示阶段：摊牌后停留 ~5s 展示每人盈亏，再进就绪 ---------- */
   const tableSrc = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'table', 'table.js'), 'utf8');
+    path.join(MP, 'pages', 'table', 'table.js'), 'utf8');
   /* 几何模块源码（2026-10-21 起几何抽到 utils/table-geometry.js）。
    * 断言分两层：几何实现看 geometrySrc，页面是否真的在用它看 tableSrc——
    * 只看一处会漏掉「模块写对了但页面没接上」这类回归。 */
   const geometrySrc = require('fs').readFileSync(
-    path.join(__dirname, 'utils', 'table-geometry.js'), 'utf8');
-  const GEOMETRY = require('./utils/table-geometry.js');
+    path.join(MP, 'utils', 'table-geometry.js'), 'utf8');
+  const GEOMETRY = require(path.join(MP, 'utils', 'table-geometry.js'));
   guardResultShowPhase(tableSrc, wxmlSrc, wxssSrc);
 
   /* ---------- ⑩+ 单手结算弹窗：亮牌展示后独立弹窗显示每人净盈亏 ---------- */
@@ -1033,16 +1035,16 @@ while (guard++ < 400) {
 
   /* ---------- 自定义下注金额（最小 ~ MAX 全下，连续可调） ---------- */
   const tableWxss = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'table', 'table.wxss'), 'utf8');
+    path.join(MP, 'pages', 'table', 'table.wxss'), 'utf8');
   guardCustomBet(tableSrc, wxmlSrc, tableWxss);
 
   /* ---------- 微信昵称：牌桌默认显示微信名 ---------- */
   const authSrc = require('fs').readFileSync(
-    path.join(__dirname, 'utils', 'auth.js'), 'utf8');
+    path.join(MP, 'utils', 'auth.js'), 'utf8');
   const profSrc = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'profile', 'profile.js'), 'utf8');
+    path.join(MP, 'pages', 'profile', 'profile.js'), 'utf8');
   const profWxml = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'profile', 'profile.wxml'), 'utf8');
+    path.join(MP, 'pages', 'profile', 'profile.wxml'), 'utf8');
   guardWechatNickname(tableSrc, authSrc, profWxml);
 
   /* ---------- 战绩游标分页 / 触底加载更多 ---------- */
@@ -1050,7 +1052,7 @@ while (guard++ < 400) {
 
   /* ---------- 引擎：10 显示为「10」，但机读码仍是单字符 T ---------- */
   const coreSrc = require('fs').readFileSync(
-    path.join(__dirname, '..', 'core', 'poker-core.js'), 'utf8');
+    path.join(MP, '..', 'core', 'poker-core.js'), 'utf8');
   guardEngineRankDisplay(coreSrc, tableSrc);
 
   /* ---------- AI 桌：先选座坐下、点开始才发牌 ---------- */
@@ -1069,7 +1071,7 @@ while (guard++ < 400) {
    * 修法：sfx 暴露 unlock()，table 根节点 bindtouchstart 调它；play() 遇到
    *      时钟未走改为尝试解锁并跳过本次，而不是静默丢弃。 */
   {
-    const sfxPath = path.join(__dirname, 'utils', 'sfx.js');
+    const sfxPath = path.join(MP, 'utils', 'sfx.js');
     const sfxSrc = require('fs').readFileSync(sfxPath, 'utf8');
     guardSfxUnlock(sfxSrc, tableSrc, wxmlSrc);
 
@@ -1136,7 +1138,7 @@ while (guard++ < 400) {
    *   ④ 收到对手/AI 聊天消息无提示 → 折叠状态下完全错过社交互动。
    * 补 4 个 PRESETS 音色（warn/clock/timeout/chat）+ 4 处触发点。 */
   {
-    const sfxPath = path.join(__dirname, 'utils', 'sfx.js');
+    const sfxPath = path.join(MP, 'utils', 'sfx.js');
     const sfxSrc = require('fs').readFileSync(sfxPath, 'utf8');
     guardPromptSfx(sfxSrc, tableSrc, wxmlSrc, wxssSrc);
   }
@@ -1332,7 +1334,7 @@ while (guard++ < 400) {
 
     // 结构守卫：锁死 resetRaiseState 必须在 startHand 里被调用
     const tableSrc2 = require('fs').readFileSync(
-      require('path').join(__dirname, 'pages/table/table.js'), 'utf8');
+      require('path').join(MP, 'pages/table/table.js'), 'utf8');
     guardResetRaiseState(tableSrc2);
 
     // ---- 行为闭环：新一局轮到我时，高亮=最小、金额=最小加注（保守档起步） ----
@@ -1463,7 +1465,7 @@ while (guard++ < 400) {
   /* ---------- 回归：就绪按钮点完变灰禁用 + 倒计时 30s ---------- */
   {
     const wxssSrc = require('fs').readFileSync(
-      require('path').join(__dirname, 'pages/table/table.wxss'), 'utf8');
+      require('path').join(MP, 'pages/table/table.wxss'), 'utf8');
     guardReadyButton(tableSrc, wxmlSrc, wxssSrc);
   }
 
@@ -1535,7 +1537,7 @@ while (guard++ < 400) {
   {
     // isOwner 不得只由 URL 的 own=1 决定：邀请链接不带 own，房主自点自己分享的卡片会丢身份
     const syncSrc = require('fs').readFileSync(
-      require('path').join(__dirname, 'utils/room-sync.js'), 'utf8');
+      require('path').join(MP, 'utils/room-sync.js'), 'utf8');
     guardOwnerRecovery(tableSrc, syncSrc);
   }
 
@@ -2028,7 +2030,7 @@ while (guard++ < 400) {
 
     // —— 粒子资源文件存在且 < 50KB ——
     const fs = require('fs');
-    const sparkPath = path.join(__dirname, 'assets', 'spark.png');
+    const sparkPath = path.join(MP, 'assets', 'spark.png');
     ok(fs.existsSync(sparkPath), '粒子贴图 assets/spark.png 存在');
     if (fs.existsSync(sparkPath)) {
       const sparkSize = fs.statSync(sparkPath).size;
@@ -2096,10 +2098,10 @@ while (guard++ < 400) {
    * 复盘缓存：replay-store + 复盘页解析（设计 2026-10-16 §1）
    * ========================================================== */
   (function () {
-    const rs = require(path.join(__dirname, 'utils', 'replay-store.js'));
+    const rs = require(path.join(MP, 'utils', 'replay-store.js'));
 
     /* ---- 静态守卫：replay-store.js 导出 + 上限常量 ---- */
-    const storeSrc = fs.readFileSync(path.join(__dirname, 'utils', 'replay-store.js'), 'utf8');
+    const storeSrc = fs.readFileSync(path.join(MP, 'utils', 'replay-store.js'), 'utf8');
     guardReplayStore(rs, storeSrc);
 
     /* ---- 行为级：addReplay 收割单手事件段 + FIFO 上限 ---- */
@@ -2196,8 +2198,8 @@ while (guard++ < 400) {
    * 纯函数单测 + table.js/wxml 接入静态守卫 + 行为级（renderAdvice 接入）
    * ========================================================== */
   (function advisorSuite() {
-    const advisor = require(path.join(__dirname, 'utils', 'advisor.js'));
-    const P = require(path.join(__dirname, 'core', 'poker-core.js'));
+    const advisor = require(path.join(MP, 'utils', 'advisor.js'));
+    const P = require(path.join(MP, 'core', 'poker-core.js'));
     const cid = (rank, suit) => (rank << 2) | suit;   // cardId，rank 0..12(A=12)
     const TAGS = ['premium', 'strong', 'playable', 'marginal', 'trash'];
 
@@ -2301,8 +2303,8 @@ while (guard++ < 400) {
     ok(advisor.parsePct('xx') === null, 'parsePct 非法输入返回 null');
 
     // ---- table.js 接入静态守卫 ----
-    const tableSrc = fs.readFileSync(path.join(__dirname, 'pages', 'table', 'table.js'), 'utf8');
-    const wxmlSrc = fs.readFileSync(path.join(__dirname, 'pages', 'table', 'table.wxml'), 'utf8');
+    const tableSrc = fs.readFileSync(path.join(MP, 'pages', 'table', 'table.js'), 'utf8');
+    const wxmlSrc = fs.readFileSync(path.join(MP, 'pages', 'table', 'table.wxml'), 'utf8');
     guardAdvisorIntegration(tableSrc, wxmlSrc);
 
     // ---- 行为级：轮到我时 advice 含 explain；翻前含 holeLabel、翻后不含 ----
@@ -2333,7 +2335,7 @@ while (guard++ < 400) {
    * 纯函数单测（构造 mock list，不依赖 replay-store）+ profile.js/wxml 接入静态守卫
    * ========================================================== */
   (function styleSuite() {
-    const sa = require(path.join(__dirname, 'utils', 'style-analyzer.js'));
+    const sa = require(path.join(MP, 'utils', 'style-analyzer.js'));
 
     // 构造 mock 复盘记录工厂：actions = [['preflop','raise'],...]，opts 覆盖 result 等。
     // ⚠️ 真实引擎 action 事件**不带 street 字段**（street 由独立的 type:'street' 事件
@@ -2467,45 +2469,45 @@ while (guard++ < 400) {
       '位置入池：6 人桌 mySeat=3 → SB，10 局翻前 fold → SB=0%，实际 ' + (pfRes.positionVpip && pfRes.positionVpip.SB));
 
     // ---- profile.js 接入静态守卫 ----
-    const profSrc = fs.readFileSync(path.join(__dirname, 'pages', 'profile', 'profile.js'), 'utf8');
-    const profWxml = fs.readFileSync(path.join(__dirname, 'pages', 'profile', 'profile.wxml'), 'utf8');
-    const profWxss = fs.readFileSync(path.join(__dirname, 'pages', 'profile', 'profile.wxss'), 'utf8');
-    const saSrc = fs.readFileSync(path.join(__dirname, 'utils', 'style-analyzer.js'), 'utf8');
+    const profSrc = fs.readFileSync(path.join(MP, 'pages', 'profile', 'profile.js'), 'utf8');
+    const profWxml = fs.readFileSync(path.join(MP, 'pages', 'profile', 'profile.wxml'), 'utf8');
+    const profWxss = fs.readFileSync(path.join(MP, 'pages', 'profile', 'profile.wxss'), 'utf8');
+    const saSrc = fs.readFileSync(path.join(MP, 'utils', 'style-analyzer.js'), 'utf8');
     guardStyleIntegration(profSrc, profWxml, profWxss, saSrc);
 
     // ---- 战绩深化图表（方向 A）接入静态守卫 ----
-    const csSrc = fs.readFileSync(path.join(__dirname, 'utils', 'chart-stats.js'), 'utf8');
+    const csSrc = fs.readFileSync(path.join(MP, 'utils', 'chart-stats.js'), 'utf8');
     guardChartsIntegration(profSrc, profWxml, profWxss, csSrc);
 
     // ---- 高光时刻存档 + 成就徽章墙（批①）接入静态守卫 ----
-    const hlSrc = fs.readFileSync(path.join(__dirname, 'utils', 'highlight-store.js'), 'utf8');
-    const tableSrc = fs.readFileSync(path.join(__dirname, 'pages', 'table', 'table.js'), 'utf8');
-    const replaySrc = fs.readFileSync(path.join(__dirname, 'pages', 'replay', 'replay.js'), 'utf8');
+    const hlSrc = fs.readFileSync(path.join(MP, 'utils', 'highlight-store.js'), 'utf8');
+    const tableSrc = fs.readFileSync(path.join(MP, 'pages', 'table', 'table.js'), 'utf8');
+    const replaySrc = fs.readFileSync(path.join(MP, 'pages', 'replay', 'replay.js'), 'utf8');
     guardHighlightIntegration(profSrc, profWxml, profWxss, hlSrc, tableSrc, replaySrc, saSrc);
 
     // ---- 每日一题 / 局面挑战（批③）静态守卫 ----
-    const puzzleSrc = fs.readFileSync(path.join(__dirname, 'utils', 'puzzles.js'), 'utf8');
-    const pzPageSrc = fs.readFileSync(path.join(__dirname, 'pages', 'puzzle', 'puzzle.js'), 'utf8');
-    const pzWxml = fs.readFileSync(path.join(__dirname, 'pages', 'puzzle', 'puzzle.wxml'), 'utf8');
-    const pzWxss = fs.readFileSync(path.join(__dirname, 'pages', 'puzzle', 'puzzle.wxss'), 'utf8');
-    const idxSrc = fs.readFileSync(path.join(__dirname, 'pages', 'index', 'index.js'), 'utf8');
-    const idxWxml = fs.readFileSync(path.join(__dirname, 'pages', 'index', 'index.wxml'), 'utf8');
-    const appJson = fs.readFileSync(path.join(__dirname, 'app.json'), 'utf8');
+    const puzzleSrc = fs.readFileSync(path.join(MP, 'utils', 'puzzles.js'), 'utf8');
+    const pzPageSrc = fs.readFileSync(path.join(MP, 'pages', 'puzzle', 'puzzle.js'), 'utf8');
+    const pzWxml = fs.readFileSync(path.join(MP, 'pages', 'puzzle', 'puzzle.wxml'), 'utf8');
+    const pzWxss = fs.readFileSync(path.join(MP, 'pages', 'puzzle', 'puzzle.wxss'), 'utf8');
+    const idxSrc = fs.readFileSync(path.join(MP, 'pages', 'index', 'index.js'), 'utf8');
+    const idxWxml = fs.readFileSync(path.join(MP, 'pages', 'index', 'index.wxml'), 'utf8');
+    const appJson = fs.readFileSync(path.join(MP, 'app.json'), 'utf8');
     guardPuzzleIntegration(puzzleSrc, pzPageSrc, pzWxml, pzWxss, idxSrc, idxWxml, replaySrc, appJson);
     guardFromHighlightIntegration(puzzleSrc, pzPageSrc, pzWxml);
 
     // ---- AI 人格化组（批②）行为级 + 静态守卫 ----
-    const botSrc = fs.readFileSync(path.join(__dirname, 'utils', 'bot-profiles.js'), 'utf8');
+    const botSrc = fs.readFileSync(path.join(MP, 'utils', 'bot-profiles.js'), 'utf8');
     guardBotProfilesIntegration(botSrc, tableSrc, idxSrc);
     guardAiDecideStyleExtension();   // 引擎扩展字段兜底（行为级）
 
     // ---- 限时局涨盲（批④）静态守卫 ----
-    const tableWxml = fs.readFileSync(path.join(__dirname, 'pages', 'table', 'table.wxml'), 'utf8');
-    const sfxSrc = fs.readFileSync(path.join(__dirname, 'utils', 'sfx.js'), 'utf8');
+    const tableWxml = fs.readFileSync(path.join(MP, 'pages', 'table', 'table.wxml'), 'utf8');
+    const sfxSrc = fs.readFileSync(path.join(MP, 'utils', 'sfx.js'), 'utf8');
     guardBlindTimerIntegration(tableSrc, idxSrc, idxWxml, tableWxml, sfxSrc);
 
     // ---- SNG 淘汰赛（批⑤）静态守卫 ----
-    const tableWxss = fs.readFileSync(path.join(__dirname, 'pages', 'table', 'table.wxss'), 'utf8');
+    const tableWxss = fs.readFileSync(path.join(MP, 'pages', 'table', 'table.wxss'), 'utf8');
     guardSngIntegration(tableSrc, idxSrc, idxWxml, tableWxml, tableWxss, profSrc, hlSrc, sfxSrc);
 
     // ---- 对手画像页（批⑥）静态守卫 ----
@@ -2564,8 +2566,8 @@ while (guard++ < 400) {
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
       entries.forEach(en => {
         const p = path.join(dir, en.name);
-        // dir 由 path.join(__dirname, d) 传入，是绝对路径——相对判断一律走 rel
-        const rel = path.relative(__dirname, p).split(path.sep).join('/');
+        // dir 由 path.join(MP, d) 传入，是绝对路径——相对判断一律走 rel
+        const rel = path.relative(MP, p).split(path.sep).join('/');
         if (en.isDirectory()) walk(p);
         else if (/\.js$/.test(en.name) && en.name.indexOf('test-') !== 0) {
           if (rel.indexOf('utils/vendor/') === 0) return;
@@ -2574,14 +2576,14 @@ while (guard++ < 400) {
         }
       });
     };
-    scanDirs.forEach(d => walk(path.join(__dirname, d)));
+    scanDirs.forEach(d => walk(path.join(MP, d)));
     ok(bad.length === 0, '小程序运行时源码无裸 process 引用（真机无 process 全局）' +
       (bad.length ? '，违规文件: ' + bad.join(', ') : ''));
     // 云 SDK 内联产物就位：cloud.js 以相对路径 require 它，文件缺失 = 全局登录/同步失效
-    ok(fs.existsSync(path.join(__dirname, 'utils/vendor/workbuddy-cloud-sdk.js')),
+    ok(fs.existsSync(path.join(MP, 'utils/vendor/workbuddy-cloud-sdk.js')),
       '云 SDK 内联产物就位（utils/vendor/workbuddy-cloud-sdk.js）');
-    ok(fs.existsSync(path.join(__dirname, 'utils/cloud.js')) &&
-      fs.readFileSync(path.join(__dirname, 'utils/cloud.js'), 'utf8')
+    ok(fs.existsSync(path.join(MP, 'utils/cloud.js')) &&
+      fs.readFileSync(path.join(MP, 'utils/cloud.js'), 'utf8')
         .indexOf("require('./vendor/workbuddy-cloud-sdk')") >= 0,
       'cloud.js 引用内联 SDK（不再依赖 node_modules / 「构建 npm」）');
   }
@@ -2792,12 +2794,12 @@ while (guard++ < 400) {
     ok(/recordsEnd/.test(profSrc) && /recordsLoading/.test(profSrc),
       'profile.js 维护 recordsEnd / recordsLoading 状态（区分首屏与翻页加载）');
     ok(/onReachBottomDistance/.test(require('fs').readFileSync(
-      path.join(__dirname, 'pages', 'profile', 'profile.json'), 'utf8')),
+      path.join(MP, 'pages', 'profile', 'profile.json'), 'utf8')),
       'profile.json 配置 onReachBottomDistance（提前触发触底加载）');
     ok(/onPullDownRefresh\(\)/.test(profSrc) && /stopPullDownRefresh/.test(profSrc),
       'profile.js 定义 onPullDownRefresh 并调用 wx.stopPullDownRefresh');
     ok(/enablePullDownRefresh/.test(require('fs').readFileSync(
-      path.join(__dirname, 'pages', 'profile', 'profile.json'), 'utf8')),
+      path.join(MP, 'pages', 'profile', 'profile.json'), 'utf8')),
       'profile.json 启用 enablePullDownRefresh');
     ok(/onShareTimeline\(\)/.test(tableSrc), 'table.js 定义 onShareTimeline（朋友圈分享）');
     ok(/rec-more/.test(profWxml) && /rec-end/.test(profWxml),
@@ -2835,7 +2837,7 @@ while (guard++ < 400) {
   }
 
   function guardSfxPump(tableSrc) {
-    ok(require('fs').existsSync(path.join(__dirname, 'utils', 'sfx.js')),
+    ok(require('fs').existsSync(path.join(MP, 'utils', 'sfx.js')),
       '存在合成音效模块 utils/sfx.js（零音频资源）');
     ok(/startSfxPump\(\)/.test(tableSrc) && /drainSfx\(\)/.test(tableSrc) &&
       /this\.sfxPump = setInterval/.test(tableSrc),
@@ -3464,7 +3466,7 @@ while (guard++ < 400) {
     ok(/onBlockTap\(\)\s*\{\s*\/\* 有意留空/.test(tableSrc),
       '显式空处理函数 onBlockTap 已定义');
     const idxWxml = require('fs').readFileSync(
-      path.join(__dirname, 'pages', 'index', 'index.wxml'), 'utf8');
+      path.join(MP, 'pages', 'index', 'index.wxml'), 'utf8');
     ok(!/catchtap>/.test(idxWxml), 'index.wxml 同样无裸 catchtap');
   }
 
@@ -4363,7 +4365,7 @@ while (guard++ < 400) {
     // 2026-12-29 用户反馈「AI 太蠢、打法太单一」→ BOT_NAMES 9 人但档案只有 5 个，
     // 第 6~9 号靠 idx % 5 取模重复前 5 个人设。补齐 4 个新角色并锁死顺序对齐。
     {
-      const bp = require(path.join(__dirname, 'utils', 'bot-profiles.js'));
+      const bp = require(path.join(MP, 'utils', 'bot-profiles.js'));
       const names = bp.PROFILES.map(p => p.name);
       // BOT_NAMES 从 table.js 源码解析（与 guardSngIntegration 同口径），要求顺序一一对应
       const m = tableSrc.match(/const BOT_NAMES = \[([^\]]*)\];/);
@@ -5357,7 +5359,7 @@ while (guard++ < 400) {
       'SNG 本人未坐下开局后，「准备就绪」按钮点击生效（myReady 变 true）');
   // 结构守卫：锁死「本人未落座自动入座」修复存在（防回归）
   const tableSrcSng = require('fs').readFileSync(
-    path.join(__dirname, 'pages', 'table', 'table.js'), 'utf8').replace(/\r/g, '');
+    path.join(MP, 'pages', 'table', 'table.js'), 'utf8').replace(/\r/g, '');
   ok(/if \(this\.mode !== 'friend' && !source\.some\(s => s\.isMe\)\)/.test(tableSrcSng),
       'startGame 锁死「本人未落座则自动入座」（SNG 本人必在局内，防「准备就绪」按钮失效回归）');
 
@@ -5431,7 +5433,7 @@ while (guard++ < 400) {
         ok(!!card && card.isBot === true && !!card.trait && !!card.desc &&
            card.styleBars.length === 5 && card.tellHints.length >= 1,
           'SNG bot 角色卡命中 botProfiles 档案（isBot/trait/5 项风格条/马脚提示非空）');
-        const bpMod = require(path.join(__dirname, 'utils', 'bot-profiles.js'));
+        const bpMod = require(path.join(MP, 'utils', 'bot-profiles.js'));
         const seq = gmSng.players.filter(x => pageCtx.botSeats[x.seat] && x.seat <= sngBotPlayer.seat).length - 1;
         ok(!!bpMod.profileFor(seq) && card.name === bpMod.profileFor(seq).name,
           'SNG bot 角色卡名字与 profileFor(序号) 对齐（实际 ' + (card && card.name) + ' / 期望 ' + bpMod.profileFor(seq).name + '）');
@@ -5451,7 +5453,7 @@ while (guard++ < 400) {
     pageCtx.syncLive = false;
     pageCtx.mySeat = 1;
     pageCtx.roomSeat = 1;
-    const snapMod = require('./utils/room-snapshot');
+    const snapMod = require(path.join(MP, 'utils', 'room-snapshot.js'));
     snapMod.save('299999', {
       handNo: 5, dealerSeat: 1, remainSec: 600,
       sb: 10, bb: 20, blindIntervalMin: 0,
@@ -5516,7 +5518,7 @@ while (guard++ < 400) {
 
   /* ---------- 行为：SNG 结算存档（sng-store，复盘页回看用） ---------- */
   {
-    const sngStore = require('./utils/sng-store');
+    const sngStore = require(path.join(MP, 'utils', 'sng-store.js'));
     sngStore.clear();
     ok(sngStore.save({ id: 101, rows: [{ seat: 0 }], title: 't101' }), 'sngStore.save 写入成功');
     ok(sngStore.latest() && sngStore.latest().id === 101, 'sngStore.latest 返回最新一场');

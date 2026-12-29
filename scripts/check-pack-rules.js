@@ -5,8 +5,9 @@
  * 没法 require 模块，就用本校验拦漂移：
  *   1. project.config.json 的 packOptions.ignore 必须与 pack-rules.devtoolsIgnores()
  *      完全一致（多一项少一项都算失败）；
- *   2. miniprogram 下实际存在的 test-*.js 必须都在 pack-rules.TEST_FILES 里
- *      （开发者工具不支持通配，漏登记的测试文件会进包；前缀兜底只救 pack.js/upload.js）；
+ *   2. 测试文件已统一挪到仓库根 tests/（2026-12-29 目录整理）：miniprogram/ 下
+ *      不得再出现 test-*.js（开发时误放回打包目录会直接进包）；tests/ 下的每个
+ *      test-*.js 必须已登记进 npm scripts（防止新增测试漏跑）；
  *   3. 云 SDK 产物必须不在任何排除清单里（排除 = 体验版白屏，历史事故）。
  *      形态已变过一次：miniprogram_npm/（构建 npm 产物）→ utils/vendor/（内联）。
  *
@@ -33,13 +34,26 @@ ok(JSON.stringify(actual) === JSON.stringify(expect),
   (JSON.stringify(actual) === JSON.stringify(expect) ? '' :
     '\n        JSON 实际: ' + JSON.stringify(actual) + '\n        规则期望: ' + JSON.stringify(expect)));
 
-/* ---------- 2) 实际存在的测试文件必须全部登记（开发者工具无通配） ---------- */
+/* ---------- 2) 测试文件在 tests/，打包目录不得残留 test-*.js ---------- */
 const MP = path.join(__dirname, '..', 'miniprogram');
+const TESTS = path.join(__dirname, '..', 'tests');
 const onDisk = fs.readdirSync(MP).filter(n => n.startsWith('test-') && n.endsWith('.js'));
-const unregistered = onDisk.filter(n => RULES.TEST_FILES.indexOf(n) < 0);
+ok(onDisk.length === 0,
+  'miniprogram/ 下无 test-*.js（测试已统一挪到 tests/，残留会进开发者工具包）' +
+  (onDisk.length ? '（残留：' + onDisk.join(', ') + '）' : ''));
+const testFiles = fs.existsSync(TESTS)
+  ? fs.readdirSync(TESTS).filter(n => n.startsWith('test-') && n.endsWith('.js')).sort()
+  : [];
+ok(testFiles.length > 0, 'tests/ 目录存在且有 test-*.js 测试文件');
+const pkgScripts = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).scripts || {}; }
+  catch (e) { return {}; }
+})();
+const allTestScripts = JSON.stringify(pkgScripts);
+const unregistered = testFiles.filter(n => allTestScripts.indexOf('tests/' + n) < 0);
 ok(unregistered.length === 0,
-  'miniprogram 下的 test-*.js 全部已登记进 pack-rules.TEST_FILES' +
-  (unregistered.length ? '（漏登记：' + unregistered.join(', ') + '  会进开发者工具包）' : ''));
+  'tests/ 下的 test-*.js 全部已登记进 package.json 的 npm scripts（新增测试漏登记会漏跑）' +
+  (unregistered.length ? '（漏登记：' + unregistered.join(', ') + '）' : ''));
 
 /* ---------- 3) 云 SDK 产物绝不被排除（历史事故：排除 = 体验版白屏） ---------- */
 // 2026-10-17 起 SDK 以构建产物内联在 miniprogram/utils/vendor/workbuddy-cloud-sdk.js

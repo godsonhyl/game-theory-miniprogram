@@ -2760,7 +2760,7 @@ Page({
       // 否则会开成「自己观战 bot 互打」的畸形局：mePlayer 缺失使 mySeat 仍指向
       // game 里不存在的座位，就绪阶段 readyList 不含我，「准备就绪」按钮看似可点
       // 实则点了无反应（myReady 不变、无提示）。SNG 本就是本人参赛的淘汰赛，
-      // 不该出现「本人不在局内」的开局（2026-10-18 复现：repro-sng-noseat.js）。
+      // 不该出现「本人不在局内」的开局（2026-10-18 复现：scripts/repro/repro-sng-noseat.js）。
       // 好友房本人入座由云端 roomSync 保证，此处跳过。
       if (this.mode !== 'friend' && !source.some(s => s.isMe)) {
         const empty = source.find(s => !s.occupied);

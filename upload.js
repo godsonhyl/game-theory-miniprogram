@@ -91,7 +91,7 @@ async function main() {
     console.log('\n配置检查未通过：\n');
     errors.forEach((e, i) => console.log('  ' + (i + 1) + '. ' + e));
     console.log('\n提示：未配置完整时，可改用「微信开发者工具」图形界面上传，');
-    console.log('      无需任何密钥。详见 miniprogram/README-体验版上传.md');
+    console.log('      无需任何密钥。详见 docs/README-体验版上传.md');
     console.log('='.repeat(54) + '\n');
     process.exit(1);
   }

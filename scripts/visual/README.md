@@ -44,7 +44,7 @@ node scripts/visual/compare.js --report   # 只打印差异统计，不判失败
 真实 table.wxss ──(单位换算)────→ CSS ────────┘
 ```
 
-关键点：**不另写演示页面，复用页面自己的 data**。仓库里的 `index.html` 是自绘样式（没有 `--uh`、没有 `.felt`），和小程序是两套东西，拿它做回归测不到真实画面。
+关键点：**不另写演示页面，复用页面自己的 data**。仓库里的 `prototype/index.html` 是自绘样式（没有 `--uh`、没有 `.felt`），和小程序是两套东西，拿它做回归测不到真实画面。
 
 - `wxml-render.js` — WXML → HTML：支持 `wx:if/elif/else`、`wx:for`、`{{ }}` 插值（文本与属性位置）
 - `wxss-render.js` — WXSS → CSS：`rpx` 按**宽度**/750 换算，`var(--uh)` 按 `min(w,h)/100`，`var(--uw)` 按 `w/100`。三者基准不同，不能合并

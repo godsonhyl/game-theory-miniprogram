@@ -2,6 +2,10 @@
  * 首页逻辑层仿真测试：覆盖「我的房间」加载与点击进入。
  * mock wx / Page / getApp，桩 auth.listMyRooms，真实调用页面方法。
  */
+const path = require('path');
+// 测试统一放 tests/，小程序源码在 miniprogram/（MP 是源码根）
+const MP = path.join(__dirname, '..', 'miniprogram');
+
 let failures = [];
 let passes = 0;
 const toasts = [];
@@ -49,7 +53,7 @@ global.Page = cfg => { currentPage = cfg; };
 
 // 桩掉 listMyRooms（避免真实网络请求，验证首页映射逻辑）
 // 两个新鲜房间 + 一个限时已到期的僵尸房（30 分钟房，建于 2 小时前）
-const authMod = require('./utils/auth');
+const authMod = require(path.join(MP, 'utils', 'auth.js'));
 const NOW = Date.now();
 // 三个房间都带 status:'active' —— 新 loadMyRooms 的僵尸清理只针对 active 房
 // （ended 房保留 7 天，不能在此被重置计时），缺 status 会让 999999 永不进 stale。
@@ -74,7 +78,7 @@ authMod.auth.purgeRoom = roomNo => {
   return Promise.resolve({ ok: true });
 };
 
-require('./pages/index/index.js');
+require(path.join(MP, 'pages', 'index', 'index.js'));
 const cfg = currentPage;
 ok(!!cfg, 'index.js 调用了 Page()');
 ok(typeof cfg.onShow === 'function', '定义了 onShow');
@@ -362,12 +366,12 @@ const pageCtx = Object.assign({}, cfg, {
   ok(typeof cfg.onPullDownRefresh === 'function', 'index.js 定义了 onPullDownRefresh');
   // syncFromCloud 返回 loadMyRooms 的 promise（而非发射即忘），下拉刷新才能等列表就绪
   ok(/return this\.loadMyRooms\(\)/.test(require('fs').readFileSync(
-    require('path').join(__dirname, 'pages/index/index.js'), 'utf8')),
+    require('path').join(MP, 'pages/index/index.js'), 'utf8')),
     'syncFromCloud 返回 loadMyRooms 的 promise（下拉刷新等列表真正就绪再收起转圈）');
   global.__stoppedPull = false;
   await pageCtx.onPullDownRefresh();
   ok(global.__stoppedPull === true, 'onPullDownRefresh 调用 wx.stopPullDownRefresh 收起刷新');
-  const idxJsonSrc = require('fs').readFileSync(require('path').join(__dirname, 'pages/index/index.json'), 'utf8');
+  const idxJsonSrc = require('fs').readFileSync(require('path').join(MP, 'pages/index/index.json'), 'utf8');
   ok(/enablePullDownRefresh/.test(idxJsonSrc), 'index.json 启用 enablePullDownRefresh');
 
   /* ---------- 朋友圈分享 ---------- */
@@ -441,7 +445,7 @@ const pageCtx = Object.assign({}, cfg, {
   }
 
   /* ---------- 加入防抖 + showLoading mask ---------- */
-  ok(/this\.joining/.test(require('fs').readFileSync(require('path').join(__dirname, 'pages/index/index.js'), 'utf8')),
+  ok(/this\.joining/.test(require('fs').readFileSync(require('path').join(MP, 'pages/index/index.js'), 'utf8')),
     'index.js 有 joining 防抖标记');
   ok(global.__lastLoading && global.__lastLoading.mask === true,
     'tryJoin showLoading 带 mask（防查找期间误触）');
@@ -504,7 +508,7 @@ const pageCtx = Object.assign({}, cfg, {
 
   /* ---------- 结构守卫：auth 新 rpc 桥接 ---------- */
   {
-    const authSrc = require('fs').readFileSync(require('path').join(__dirname, 'utils/auth.js'), 'utf8');
+    const authSrc = require('fs').readFileSync(require('path').join(MP, 'utils/auth.js'), 'utf8');
     ok(/poker_close_room/.test(authSrc), 'auth.closeRoom 走 rpc poker_close_room');
     ok(/poker_list_my_rooms/.test(authSrc), 'auth.listMyRooms 走 rpc poker_list_my_rooms');
     ok(/async saveHandReplay\(/.test(authSrc), 'auth 暴露 saveHandReplay（结算云端落库）');
@@ -516,7 +520,7 @@ const pageCtx = Object.assign({}, cfg, {
   /* ---------- 结构守卫：迁移文件 5 个 rpc + 复盘表 + 7 天逻辑 ---------- */
   {
     const fs = require('fs');
-    const migDir = require('path').join(__dirname, '..', 'migrations');
+    const migDir = require('path').join(MP, '..', 'migrations');
     const files = fs.readdirSync(migDir).filter(f => /002-room-retention-replay/.test(f));
     ok(files.length === 1, '存在房间保留迁移文件 002-room-retention-replay.sql');
     if (files.length === 1) {
@@ -531,10 +535,10 @@ const pageCtx = Object.assign({}, cfg, {
 
   /* ---------- 结构守卫：table 对 ended=1 跳复盘；replay 房间模式 ---------- */
   {
-    const tableSrc = require('fs').readFileSync(require('path').join(__dirname, 'pages/table/table.js'), 'utf8');
+    const tableSrc = require('fs').readFileSync(require('path').join(MP, 'pages/table/table.js'), 'utf8');
     ok(/ended === '1'[\s\S]*?redirectTo[\s\S]*?replay/.test(tableSrc),
       'table 对 ended=1 重定向到 replay 页（不跑引擎）');
-    const replaySrc = require('fs').readFileSync(require('path').join(__dirname, 'pages/replay/replay.js'), 'utf8');
+    const replaySrc = require('fs').readFileSync(require('path').join(MP, 'pages/replay/replay.js'), 'utf8');
     ok(/_enterRoomMode/.test(replaySrc), 'replay 页有房间复盘模式 _enterRoomMode');
     ok(/listRoomReplays/.test(replaySrc), 'replay 页调 auth.listRoomReplays 拉全部复盘');
   }

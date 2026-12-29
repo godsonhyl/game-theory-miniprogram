@@ -1,6 +1,6 @@
 # 博弈论小程序 · 工程方案与合规说明
 
-> 本文档配合 `core/poker-core.js`（已验证的纯逻辑引擎）与 `index.html`（可玩原型）使用。
+> 本文档配合 `core/poker-core.js`（已验证的纯逻辑引擎）与 `prototype/index.html`（可玩原型）使用。
 > **请先读第 0 章**——它决定这个项目能不能做，比技术选型重要得多。
 
 ---
@@ -53,50 +53,42 @@ advise(game, seat) {
 
 ## 1. 目录结构
 
-> 2026-10-15 同步：下图为**规划稿**。当前实际落地为双树结构——引擎 + 测试 + 打包脚本在仓库根，
-> 小程序源码在 `miniprogram/` 子目录；`server/` 尚未创建（权威逻辑现跑在房主端，
-> 服务端化蓝图见 `docs/服务端化蓝图.md`）；实际页面只有 index / profile / table 三个，
-> 实际 utils 见 `miniprogram/utils/`（cloud / auth / room-sync / room-snapshot / settings / sfx 等）。
-> 现状口径以 `CLAUDE.md` 为准。
+> 2026-12-29 目录整理：测试统一收进 `tests/`，文档统一收进 `docs/`，浏览器原型与历史
+> 预览归入 `prototype/`，历史复现脚本归入 `scripts/repro/`。仓库根只保留工程配置与
+> 打包/上传入口；现状口径以 `CLAUDE.md` 为准。`server/` 尚未创建（权威逻辑现跑在
+> 房主端，服务端化蓝图见 `docs/服务端化蓝图.md`）。
 
 ```
-poker/
-├── core/
-│   └── poker-core.js          # 纯逻辑引擎（现通过 182 项自测，见 §6）
-├── test-core.js               # 测试套件（现 182 项断言，见 §6）
-├── index.html                 # 可玩原型（浏览器）
-├── server/                    # 服务端（Node.js + TypeScript）
-│   ├── src/
-│   │   ├── engine/
-│   │   │   ├── table.ts        # 牌桌状态机（包装 poker-core）
-│   │   │   ├── event-store.ts  # 事件溯源存储
-│   │   │   └── seed.ts         # 服务端种子管理
-│   │   ├── gateway/
-│   │   │   ├── ws-server.ts    # WebSocket 网关
-│   │   │   └── protocol.ts     # 消息协议（TS 类型定义）
-│   │   ├── services/
-│   │   │   ├── room.service.ts     # 房间 / 邀请码
-│   │   │   ├── wallet.service.ts   # 房卡与道具
-│   │   │   ├── auth.service.ts     # 微信登录 + openid
-│   │   │   └── stats.service.ts    # 战绩统计
-│   │   └── store/
-│   │       ├── mysql.ts        # 持久化
-│   │       └── redis.ts        # 牌局热状态缓存
-│   └── package.json
-└── miniprogram/                # 微信小程序（真正的上传源，见 CLAUDE.md「双树结构」）
-    ├── app.js / app.json / app.wxss
-    ├── core/
-    │   └── poker-core.js       # ★ 直接复用，无需转译（与根目录引擎是两份 identical 拷贝）
-    ├── pages/
-    │   ├── index/              # 首页：好友房 / AI 对战 / 我的房间 / 签到领卡
-    │   ├── table/              # 牌桌（核心页面，含等待室）
-    │   └── profile/            # 个人数据与统计
-    └── utils/
-        ├── cloud.js + auth.js  # WorkBuddy 云 SDK 接入 / 登录与房卡
-        ├── room-sync.js        # 好友房跨设备同步（云端表轮询模型，见 CLAUDE.md）
-        ├── room-snapshot.js    # 退出续局（本地缓存）
-        ├── settings.js         # 本地设置存储
-        └── sfx.js              # WebAudio 实时合成音效（零资源文件）
+game-theory-miniprogram/
+├── core/poker-core.js          # 纯逻辑引擎（与 miniprogram/core/ 是两份 identical 拷贝）
+├── miniprogram/                # 微信小程序源码（唯一上传源，project.config.json 的 miniprogramRoot）
+│   ├── app.js / app.json / app.wxss / sitemap.json
+│   ├── core/poker-core.js      # ★ 直接复用，无需转译（与根目录引擎逐字节一致）
+│   ├── pages/                  # index 首页 / table 牌桌 / profile 战绩 / replay 复盘 / puzzle 每日一题
+│   ├── utils/                  # cloud / auth / room-sync / bot-profiles / sfx / table-geometry …
+│   │   └── vendor/workbuddy-cloud-sdk.js   # 内联 SDK 产物
+│   └── assets/spark.png
+├── tests/                      # 全部测试（npm test 的 7 个 test-*.js）
+│   ├── test-core.js / test-miniprogram-logic.js / test-cards.js
+│   ├── test-cloud-integration.js / test-index-logic.js / test-room-sync.js
+│   └── test-sdk-load.js
+├── scripts/                    # 校验与工具脚本
+│   ├── check-js-syntax.js / check-wxml.js / check-pack-rules.js / check-cloud-migration.js
+│   ├── pack-rules.js / gen-icons.js / gen-particle.js / minify-vendor.js
+│   ├── visual/                 # 视觉回归（wxml 渲染 + 截图比对 + baseline/ 21 张基线）
+│   └── repro/                  # 历史 bug 复现脚本（留档，不再维护）
+├── prototype/
+│   ├── index.html              # 浏览器可玩原型（对照参考）
+│   └── previews/               # 历史设计预览 HTML / PNG（留档）
+├── docs/                       # 全部文档
+│   ├── 编码规范.md / 服务端化蓝图.md / review-2026-10-15.md
+│   ├── 发布指引.md / DEPLOY-体验版.md / README-体验版上传.md
+│   └── plans/                  # 三期设计文档
+├── migrations/                 # 云端 rpc 迁移 SQL（001 / 002）
+├── pack.js / upload.js         # 打包 / 上传脚本（npm run pack / upload）
+├── package.json / project.config.json / .gitignore / .gitattributes
+├── README.md / CLAUDE.md       # 工程方案与合规说明 / 仓库操作指引
+└── dist/ preview/              # 打包与预览产物（gitignored）
 ```
 
 **关键点**：`core/poker-core.js` 采用 UMD 包装（`module.exports` + 全局挂载），
@@ -279,7 +271,7 @@ CREATE TABLE `record` (
 - 牌面元素数量可控（≤ 30 个），不需要 canvas 渲染
 
 > 原型里我用的就是 `transform + keyframes`，
-> 见 `index.html` 的 `.card.deal` 与 `dealIn` 动画。
+> 见 `prototype/index.html` 的 `.card.deal` 与 `dealIn` 动画。
 
 ### 5.2 复用引擎的原则
 
@@ -310,8 +302,7 @@ CREATE TABLE `record` (
 
 ## 6. 引擎已验证的能力
 
-`test-core.js` 现 **182 项断言全部通过**（初版 128 项，2026-10-15 评审后增至 182：
-新增轮子优先评估器回归 9 项、AI 决策健全性 5 项、零筹码入局等），覆盖：
+`tests/test-core.js` 现 **291 项断言全部通过**（初版 128 项，2026-10-15 评审后增至 182，后续扩展至 291），覆盖：
 
 | 能力 | 测试点 | 关键回归 |
 |---|---|---|
@@ -336,7 +327,7 @@ CREATE TABLE `record` (
    **任何决策输出都必须过一遍合法性夹取**。
 
 > 这三个 bug 的共性：**都在自测中被抓到了**。
-> 建议服务端接入引擎时，第一件事就是把 `test-core.js` 纳入 CI。
+> 建议服务端接入引擎时，第一件事就是把 `tests/test-core.js` 纳入 CI。
 
 ---
 
@@ -393,12 +384,12 @@ CREATE TABLE `record` (
 ```bash
 cd <仓库根>                       # 「 poker 目录」即本仓库根（见 CLAUDE.md 双树结构）
 python -m http.server 8899        # 或任意静态服务器
-# 浏览器打开 http://127.0.0.1:8899/index.html
+# 浏览器打开 http://127.0.0.1:8899/prototype/index.html
 
 # 跑引擎自测
-node test-core.js                 # 预期输出「全部通过：182 项断言 ✓」
+node tests/test-core.js           # 预期输出「全部通过：291 项断言 ✓」
 
-# 跑全量测试（9 套件：引擎/牌桌页/牌面/云规范/首页/跨设备同步/SDK/WXML/打包规则）
+# 跑全量测试（npm test，12 个脚本，2395 项断言）
 npm test                          # 不装微信开发者工具也能全过（mock wx/Page）
 ```
 

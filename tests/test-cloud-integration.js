@@ -13,7 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = __dirname;
+const ROOT = path.join(__dirname, '..', 'miniprogram');  // 小程序源码根（测试已统一挪到 tests/）
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const has = (f, s) => read(f).indexOf(s) >= 0;
 

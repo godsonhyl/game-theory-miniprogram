@@ -18,21 +18,38 @@ npm run test:sdk                # SDK 加载
 npm run test:pack               # 打包排除清单与 project.config.json 漂移校验
 npm run test:wxml               # WXML 静态检查（标签闭合 + wx:for-item 声明 + 表达式边界 + 白板守卫）
 npm run pack                    # 打包 dist/*.zip（三层校验：引擎存在/体积<2MB/页面四件套齐全）
-npm run upload                  # miniprogram-ci 命令行上传体验版——CONFIG.appId 仍是 touristappid 占位、无 key，当前走不通，实际靠开发者工具 GUI 上传（见 DEPLOY-体验版.md）
+npm run upload                  # miniprogram-ci 命令行上传体验版——CONFIG.appId 仍是 touristappid 占位、无 key，当前走不通，实际靠开发者工具 GUI 上传（见 docs/DEPLOY-体验版.md）
 npm run preview                 # 仅生成预览包，不上传
 npm run visual                  # 视觉回归：7 场景（2/5/6/7/8/9 人桌 + 9 人结算单）× 3 视口 = 21 张图，与基线比对
 npm run visual:render           # 只渲染到 scripts/visual/out/，不比对
 npm run visual:update           # 确认画面变化符合预期后更新基线
 ```
 
-测试全部是自研断言脚本（无 jest/mocha），直接 `node xxx.js` 运行，失败项会打印 label。跑单个测试：`node miniprogram/test-room-sync.js` 或对应 npm script。`npm test` = 12 个脚本全跑（2391 项断言），分两类：**行为/格式校验**（引擎 test-core / 牌桌页 test-miniprogram-logic / 房卡 test-cards（名字历史遗留，内容不是牌面）/ 云规范 test-cloud-integration / 首页 test-index-logic / 跨设备同步 test-room-sync / SDK test-sdk-load / JS 语法 check-js-syntax / WXML check-wxml / 打包规则 check-pack-rules / 视觉回归工具自检 visual/selftest）与**云端迁移护栏 check-cloud-migration**（见下）。改动后必须过。断言数是硬口径——改动后新增/删除断言要在 commit message 里说明。截图脚本（`visual/run.js`、`visual/compare.js`）依赖本机 Chrome 与基线图，**故意不并入 `npm test`**，跑 `npm run visual` 单独执行；`visual/selftest.js` 是纯 JS，已并入 `npm test`。
+测试全部是自研断言脚本（无 jest/mocha），**统一放在仓库根 `tests/`**（2026-12-29 目录整理从 miniprogram/ 与根目录收拢而来），直接 `node tests/xxx.js` 运行，失败项会打印 label。跑单个测试：`node tests/test-room-sync.js` 或对应 npm script。`npm test` = 12 个脚本全跑（2395 项断言），分两类：**行为/格式校验**（引擎 test-core / 牌桌页 test-miniprogram-logic / 房卡 test-cards（名字历史遗留，内容不是牌面）/ 云规范 test-cloud-integration / 首页 test-index-logic / 跨设备同步 test-room-sync / SDK test-sdk-load / JS 语法 check-js-syntax / WXML check-wxml / 打包规则 check-pack-rules / 视觉回归工具自检 visual/selftest）与**云端迁移护栏 check-cloud-migration**（见下）。改动后必须过。断言数是硬口径——改动后新增/删除断言要在 commit message 里说明。截图脚本（`visual/run.js`、`visual/compare.js`）依赖本机 Chrome 与基线图，**故意不并入 `npm test`**，跑 `npm run visual` 单独执行；`visual/selftest.js` 是纯 JS，已并入 `npm test`。
 
-## 双树结构（易踩坑）
+## 目录结构与双树结构（易踩坑）
 
-仓库根 = `project.config.json` 所在工程目录，小程序源码在 `miniprogram/` 子目录（`miniprogramRoot: "miniprogram/"`）。发布指引等文档里的「poker 目录」即指本仓库根目录。
+仓库根 = `project.config.json` 所在工程目录，小程序源码在 `miniprogram/` 子目录（`miniprogramRoot: "miniprogram/"`）。发布指引等文档里的「poker 目录」即指本仓库根目录。2026-12-29 做过一次目录整理，划分如下：
 
-- 根目录：`core/poker-core.js`（引擎源）、`index.html`（浏览器原型，对照参考）、`test-core.js`、`pack.js`/`upload.js`、根 `package.json`（npm scripts）。
-- `miniprogram/`：真正的上传源。**禁止在 miniprogram/ 下出现 package.json / node_modules**（历史形态是「npm 依赖 + 开发者工具构建 npm」，30fe664 已彻底移除），SDK 现以内联源码形态放在 `miniprogram/utils/vendor/`，clone 即可上传；`scripts/check-pack-rules.js` 钉死「发布目录无 node_modules + 源码总字节 < 2MB」，违反直接 80051 发布失败。
+```
+仓库根
+├── core/poker-core.js        # 引擎源
+├── miniprogram/              # 小程序源码（唯一上传源）
+├── tests/                    # 全部 7 个 test-*.js（test-core / test-miniprogram-logic / test-cards /
+│                             #   test-cloud-integration / test-index-logic / test-room-sync / test-sdk-load）
+├── scripts/                  # check-*.js、pack-rules.js、gen-*.js、minify-vendor.js
+│   ├── visual/               # 视觉回归（baseline/ 进版本库，out/ gitignored）
+│   └── repro/                # 历史 bug 复现脚本（留档，不维护）
+├── prototype/                # index.html 浏览器原型 + previews/ 历史设计预览
+├── docs/                     # 全部文档（编码规范 / 服务端化蓝图 / review / plans/ / 发布指引 / DEPLOY / README-体验版上传）
+├── migrations/               # 云端 rpc 迁移 SQL
+├── pack.js / upload.js       # 打包 / 上传入口（package.json scripts 调用）
+└── project.config.json / package.json / .gitignore / .gitattributes / README.md / CLAUDE.md
+```
+
+- `miniprogram/`：真正的上传源。**禁止在 miniprogram/ 下出现 package.json / node_modules / test-*.js / 文档**（历史形态是「npm 依赖 + 开发者工具构建 npm」，30fe664 已彻底移除），SDK 现以内联源码形态放在 `miniprogram/utils/vendor/`，clone 即可上传；`scripts/check-pack-rules.js` 钉死「发布目录无 node_modules + 无 test-*.js + 源码总字节 < 2MB」，违反直接 80051 发布失败。测试挪到 `tests/` 后 `pack-rules.TEST_FILES` 为空（保留前缀兜底 + 守卫防回流），`project.config.json` 的 `packOptions.ignore` 只剩 package*.json / node_modules / dist。
+- `tests/` 里的测试通过 `MP = path.join(__dirname, '..', 'miniprogram')`（test-cloud-integration 为 `ROOT`）拼绝对路径读取小程序源码 / migrations，不依赖 cwd；新增测试文件必须登记进 `package.json` 的 `npm test`（check-pack-rules 会拦漏登记）。
+- `prototype/index.html` 用 `<script src="../core/poker-core.js">` 引引擎（移动后改了相对路径），本地试玩 `python -m http.server 8899` 后打开 `/prototype/index.html`。
 - **引擎有两份 identical 拷贝**：`core/poker-core.js` 与 `miniprogram/core/poker-core.js`。改动任何一份必须同步复制到另一份（`cmp` 确认一致），已落库数据依赖其编码格式稳定。
 
 ## 架构
@@ -114,7 +131,7 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 
 行为级与静态守卫都**证明不了「画面看起来是对的」**——历史上座位遮挡、河牌被裁、8 位桌模板缺项，全是靠人工算坐标才发现，而算坐标只能证明「数学上不重叠」，算错了还会得出相反结论（review 中真实发生过三次）。视觉回归补这一环：
 
-- **链路**：真实页面 JS（mock wx/Page + 假时钟）→ 真实 data 快照 → 挑真实 `table.wxml` 渲染器 + `table.wxss` 单位换算 → Chrome headless 截图 → 与基线逐像素比对。**不另写演示页面**（`index.html` 是自绘样式，没有 `--uh`/`.felt`，测不到真实画面）。
+- **链路**：真实页面 JS（mock wx/Page + 假时钟）→ 真实 data 快照 → 挑真实 `table.wxml` 渲染器 + `table.wxss` 单位换算 → Chrome headless 截图 → 与基线逐像素比对。**不另写演示页面**（`prototype/index.html` 是自绘样式，没有 `--uh`/`.felt`，测不到真实画面）。
 - **两个决定成败的坑**：① 页面用 `seed: 'mp-' + Date.now()` 做牌种，假时钟必须给**固定 epoch** 而非真实时间，否则每次跑出的牌不同、基线永远不稳（踩过：18 张图 14 张每次都不一样）；② 座位数要同时传 `max` 与 `bots`，只传 `bots` 会被截到默认 6 座、所有桌型渲染成同一张图（踩过，靠比对文件 hash 才发现）。
 - **场景表**（`scenes.js`）：`ai-2p/5p/6p/7p/8p/9p` + `result-9p`（9 人桌结算单，覆盖 `.sr-board` 河牌被裁事故现场）× 3 视口（780×360 / 844×390 / 926×428）= 21 张基线图（`baseline/` 进版本库）。单独跑场景：`node scripts/visual/run.js --only ai-8p`；只打印统计不判失败：`node scripts/visual/compare.js --report`。
 - **判定口径**：像素差 > 24 才算变；变化像素 > 0.5% **且最大连通块 > 0.15%** 才判失败——抗锯齿是零散细线，真实布局问题一定成片，这样既不误报也不漏报（实测注入 x=10 交叠 bug：8 位桌 3 张全部命中，其余 15 张零误报）。
@@ -127,7 +144,9 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 - `docs/review-2026-10-15.md`：全项目评审报告 + 修复记录（残余 CRITICAL/HIGH 均已修复，含每项修复的设计取舍；后续工作先查这里避免重蹈覆辙）。
 - `docs/服务端化蓝图.md`：房卡货币化前必须实施的服务端改造清单（**文内表名 `poker_card_grants` 与实际迁移的 `poker_card_ledger` 不一致，后者为准**）。
 - `docs/plans/`：三期设计文档（牌桌互动、复盘教学风格分析、服务端权威化第一期 SQL）。
-- `DEPLOY-体验版.md`：体验版部署清单与「换云端应用必做的四件事」。
+- `docs/DEPLOY-体验版.md`：体验版部署清单与「换云端应用必做的四件事」。
+- `docs/发布指引.md`：打包/上传/CI 三条路径与文件索引（§七 已对齐新目录）。
+- `docs/README-体验版上传.md`：开发者工具上传体验版的分步操作（§八 已对齐新目录）。
 - `scripts/visual/README.md`：视觉回归原理、用法与判定口径。
 
 ## 约定与注意事项

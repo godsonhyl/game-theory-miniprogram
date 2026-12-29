@@ -16,7 +16,7 @@ global.wx = {
   showLoading: () => {}, hideLoading: () => {}, setPageOrientation: () => {},
   getWindowInfo: () => ({ windowWidth: 812, windowHeight: 375 }), vibrateShort: () => {}
 };
-require(path.join(__dirname, 'miniprogram', 'pages', 'table', 'table.js'));
+require(path.join(__dirname, '..', '..', 'miniprogram', 'pages', 'table', 'table.js'));
 const cfg = currentPage;
 const dataStore = Object.assign({}, cfg.data || {});
 function setData(patch) { Object.assign(dataStore, patch); }

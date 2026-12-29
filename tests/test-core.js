@@ -1,11 +1,11 @@
 /**
  * 引擎自测：牌型评估 / 边池 / 下注状态机 / 胜率 / 复现性
- * 运行： node test-core.js
+ * 运行： node tests/test-core.js
  *
  * rank 索引：0='2' 1='3' 2='4' 3='5' 4='6' 5='7' 6='8' 7='9' 8='T' 9='J' 10='Q' 11='K' 12='A'
  * suit 索引：0=♠ 1=♣ 2=♦ 3=♥
  */
-const P = require('./core/poker-core.js');
+const P = require('../core/poker-core.js');
 
 let pass = 0;
 const fails = [];
@@ -25,8 +25,8 @@ const group = t => console.log('  ' + t);
 {
   const fs = require('fs');
   const path = require('path');
-  const rootCopy = fs.readFileSync(path.join(__dirname, 'core', 'poker-core.js'), 'utf8');
-  const mpCopy = fs.readFileSync(path.join(__dirname, 'miniprogram', 'core', 'poker-core.js'), 'utf8');
+  const rootCopy = fs.readFileSync(path.join(__dirname, '..', 'core', 'poker-core.js'), 'utf8');
+  const mpCopy = fs.readFileSync(path.join(__dirname, '..', 'miniprogram', 'core', 'poker-core.js'), 'utf8');
   ok(rootCopy === mpCopy, '引擎两份副本一致（core/ 与 miniprogram/core/，改引擎必须同步两边）');
 }
 

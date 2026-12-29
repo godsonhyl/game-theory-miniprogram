@@ -22,7 +22,7 @@ const PUBLIC_CONFIG = {
   // 2026-10-17 曾短暂切到另一个新建应用，因其未完成小程序授权导致真机登录失败，
   // 已回退并废弃该应用（5 表全 0 行，无数据损失）。
   // 教训：换应用 = 换空库 + 需重新授权，且应用只注册在创建它的那台设备，
-  // 详见 DEPLOY-体验版.md「一之二、换云端应用」。
+  // 详见 docs/DEPLOY-体验版.md「一之二、换云端应用」。
   publishableKey: 'wbpk_2qkKI2ZGSh13zUKRFfD8Cm_72rqo2gDsN0YTv64Kn69YK7miDGvZLFT'
 };
 // ↑↑↑ ↑↑↑

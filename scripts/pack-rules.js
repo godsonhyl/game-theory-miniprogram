@@ -13,20 +13,19 @@
  * project.config.json 是静态 JSON，没法 require 本模块——所以用
  * scripts/check-pack-rules.js 定期校验它没和单一来源漂移（纳进 npm test）。
  * 改动清单：只改这里 + 跑 npm test（校验脚本会拦住忘了同步 project.config.json 的情况）。
+ *
+ * 2026-12-29 目录整理：测试已从 miniprogram/ 统一挪到仓库根 tests/（不再靠排除清单
+ * 把它们挡在包外），打包目录 miniprogram/ 里只剩小程序源码。TEST_FILES 留空 + 前缀
+ * 兜底保留，防止以后有人误把 test-*.js 再放回 miniprogram/（check-pack-rules 会拦）。
  */
 module.exports = {
-  /** 单独登记的测试文件（除外的 test-* 由前缀兜底；显式列出是为了 project.config.json
-   *  开发者工具不支持通配，必须逐个写。新增测试文件会被 check-pack-rules.js 逼着登记。） */
-  TEST_FILES: [
-    'test-cards.js',
-    'test-cloud-integration.js',
-    'test-index-logic.js',
-    'test-miniprogram-logic.js',
-    'test-room-sync.js'
-  ],
-  /** 不进包的开发文件（精确文件名） */
+  /** 单独登记的测试文件（2026-12-29 测试全部迁到 tests/ 后为空；保留字段供未来
+   *  需要时登记，前缀兜底 test-*.js 也仍在。check-pack-rules.js 会断言
+   *  miniprogram/ 下不再有 test-*.js，防止测试文件回流进包。） */
+  TEST_FILES: [],
+  /** 不进包的开发文件（精确文件名）——miniprogram/ 内目前只有源码，无额外文档；
+   *  文档已统一收进仓库根 docs/，不落在打包目录内 */
   EXCLUDE_FILES: [
-    'README-体验版上传.md',
     'package.json',
     'package-lock.json'
   ],
@@ -66,9 +65,8 @@ module.exports = {
   /** project.config.json 用：开发者工具 packOptions.ignore（不支持通配，逐个登记），
    *  check-pack-rules.js 会校验 JSON 实际内容与此完全一致。 */
   devtoolsIgnores() {
-    const files = ['README-体验版上传.md']
+    const files = this.EXCLUDE_FILES
       .concat(this.TEST_FILES)
-      .concat(['package.json', 'package-lock.json'])
       .map(v => ({ type: 'file', value: v }));
     const folders = this.EXCLUDE_FOLDERS.map(v => ({ type: 'folder', value: v }));
     return files.concat(folders);
