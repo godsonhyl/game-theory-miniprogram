@@ -4359,9 +4359,58 @@ while (guard++ < 400) {
     ok(/styleFor/.test(botSrc), 'bot-profiles.js 导出 styleFor（按序号+难度取 style）');
     ok(/profileFor/.test(botSrc), 'bot-profiles.js 导出 profileFor（按序号取档案）');
     ok(/sceneOf/.test(botSrc) && /pickTalk/.test(botSrc), 'bot-profiles.js 导出 sceneOf/pickTalk（场景台词）');
-    // 5 角色（对齐 BOT_NAMES：林小满/陈默/苏晴/赵岩/周叙）
-    ok(/林小满/.test(botSrc) && /陈默/.test(botSrc) && /苏晴/.test(botSrc) && /赵岩/.test(botSrc) && /周叙/.test(botSrc),
-      'bot-profiles.js 5 角色名对齐 BOT_NAMES');
+    // 9 角色（对齐 BOT_NAMES：林小满/陈默/苏晴/赵岩/周叙/顾清/沈舟/陆离/许安）
+    // 2026-12-29 用户反馈「AI 太蠢、打法太单一」→ BOT_NAMES 9 人但档案只有 5 个，
+    // 第 6~9 号靠 idx % 5 取模重复前 5 个人设。补齐 4 个新角色并锁死顺序对齐。
+    {
+      const bp = require(path.join(__dirname, 'utils', 'bot-profiles.js'));
+      const names = bp.PROFILES.map(p => p.name);
+      // BOT_NAMES 从 table.js 源码解析（与 guardSngIntegration 同口径），要求顺序一一对应
+      const m = tableSrc.match(/const BOT_NAMES = \[([^\]]*)\];/);
+      const botNames = m
+        ? m[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+        : [];
+      ok(bp.PROFILES.length === 9, 'bot-profiles.js 含 9 个角色档案（与 BOT_NAMES 等长），实际 ' + bp.PROFILES.length);
+      eq(names, botNames.slice(0, names.length),
+        'PROFILES 顺序与 table.js BOT_NAMES 前 9 项一一对应（林小满…许安）');
+      ok(/林小满/.test(botSrc) && /陈默/.test(botSrc) && /苏晴/.test(botSrc) && /赵岩/.test(botSrc) &&
+         /周叙/.test(botSrc) && /顾清/.test(botSrc) && /沈舟/.test(botSrc) && /陆离/.test(botSrc) && /许安/.test(botSrc),
+        'bot-profiles.js 9 角色名对齐 BOT_NAMES');
+      ok(new Set(names).size === names.length, 'PROFILES 角色名无重复');
+      // 每人字段完整：style 6 字段 0~1、talkRate 0~1、tellPattern 非空（取 tellHints 非空）、
+      // talks 7 个场景桶均非空且每句为字符串
+      const buckets = ['win', 'lose', 'bluff_success', 'bad_beat', 'fold', 'raise', 'allin'];
+      const styleKeys = ['aggro', 'tight', 'bluffFreq', 'bluffSize', 'heroCall', 'slowplay'];
+      let bad = [];
+      bp.PROFILES.forEach(function (pf, i) {
+        if (!pf.name || !pf.trait || !pf.desc) bad.push(i + ':基础字段');
+        if (typeof pf.talkRate !== 'number' || pf.talkRate < 0 || pf.talkRate > 1) bad.push(i + ':talkRate');
+        styleKeys.forEach(function (k) {
+          const v = pf.style && pf.style[k];
+          if (typeof v !== 'number' || v < 0 || v > 1) bad.push(i + ':' + k);
+        });
+        if (!bp.tellHints(pf).length) bad.push(i + ':tellPattern 无可读马脚');
+        buckets.forEach(function (b) {
+          const arr = pf.talks && pf.talks[b];
+          if (!Array.isArray(arr) || !arr.length || !arr.every(x => typeof x === 'string')) bad.push(i + ':' + b);
+        });
+      });
+      ok(bad.length === 0, '9 角色档案字段完整（style 0~1 / tellPattern / talks 7 桶非空），问题项: ' + bad.join(','));
+      // 9 个人设的 style 不得撞车（否则 7~9 人桌又出现「同款 bot」）
+      const sigs = bp.PROFILES.map(p => styleKeys.map(k => p.style[k]).join(','));
+      ok(new Set(sigs).size === 9, '9 角色 style 组合互不相同（打法光谱拉开），实际不重复 ' + new Set(sigs).size + ' 组');
+      // 难度梯度：expert 的 tight/bluffFreq 不低于 rookie（对应 LEVEL_MOD 方向）
+      let levelDir = true;
+      for (let i = 0; i < 9; i++) {
+        const r = bp.styleFor(i, 'rookie'), e = bp.styleFor(i, 'expert');
+        if (e.tight < r.tight || e.bluffFreq < r.bluffFreq || e.aggro < r.aggro) levelDir = false;
+      }
+      ok(levelDir, 'styleFor 难度梯度方向正确（expert aggro/tight/bluffFreq ≥ rookie）');
+      ok(bp.profileFor(8) && bp.profileFor(8).name === '许安', 'profileFor(8) 取到第 9 号角色许安');
+      ok(bp.profileFor(0) && bp.profileFor(0).name === '林小满', 'profileFor(0) 仍为林小满（既有角色不变）');
+      ok(bp.styleTagOf({ aggro: 0.7, tight: 0.8 }) === '紧凶' && bp.styleTagOf({ aggro: 0.3, tight: 0.2 }) === '松弱',
+        'styleTagOf 两字标签口径不变（紧凶/松弱）');
+    }
     // style 6 字段
     ok(/bluffFreq/.test(botSrc) && /bluffSize/.test(botSrc) && /heroCall/.test(botSrc) && /slowplay/.test(botSrc),
       'bot-profiles.js style 含 bluffFreq/bluffSize/heroCall/slowplay 扩展字段');
@@ -4383,6 +4432,13 @@ while (guard++ < 400) {
       'table.js 消费 tellPattern 马脚（反应时间/沉默/话多）');
     ok(/delay\s*=\s*300|delay\s*=\s*800/.test(tableSrc),
       'table.js 反应时间抖动按诈唬/强牌偏移（马脚）');
+    // SNG 与 AI 桌同样启用角色档案（台词/马脚/对手卡）：两处 isAiBot 门控必须含 sng；
+    // 好友房 bot 仍不走 profile（镜像端无机器人控制权）。
+    {
+      const aiBotGates = tableSrc.match(/const isAiBot = [^;]+;/g) || [];
+      ok(aiBotGates.length >= 2 && aiBotGates.every(g => /this\.mode === 'ai' \|\| this\.mode === 'sng'/.test(g)),
+        'table.js scheduleAI/_computeOppCard 的 isAiBot 门控含 sng（SNG bot 也有人格台词/马脚/对手卡）');
+    }
 
     // ---- index.js 难度入口约束 ----
     ok(/level=/.test(idxSrc), 'index.js onAIMode 跳转带 level 参数');
@@ -5366,6 +5422,20 @@ while (guard++ < 400) {
       const starts = gmSng.players.map(p => p.stack + (p.committed || 0));
       ok(starts.length >= 3 && starts.every(x => x === 2000),
         'SNG 开局后全员起始筹码一致 = 2000（当前+盲注，实际 ' + JSON.stringify(starts) + '）');
+      // 行为：SNG 机器人同样有角色档案（2026-12-29 isAiBot 门控扩到 ai||sng）——
+      // 长按头像弹角色卡应命中 profile（trait/desc/styleBars/tellHints 非空）。
+      const sngBotPlayer = gmSng.players.filter(x => !x.isHuman && pageCtx.botSeats[x.seat])[0];
+      ok(!!sngBotPlayer, '前置：SNG 开局含 bot 座位');
+      if (sngBotPlayer) {
+        const card = pageCtx._computeOppCard(sngBotPlayer.seat);
+        ok(!!card && card.isBot === true && !!card.trait && !!card.desc &&
+           card.styleBars.length === 5 && card.tellHints.length >= 1,
+          'SNG bot 角色卡命中 botProfiles 档案（isBot/trait/5 项风格条/马脚提示非空）');
+        const bpMod = require(path.join(__dirname, 'utils', 'bot-profiles.js'));
+        const seq = gmSng.players.filter(x => pageCtx.botSeats[x.seat] && x.seat <= sngBotPlayer.seat).length - 1;
+        ok(!!bpMod.profileFor(seq) && card.name === bpMod.profileFor(seq).name,
+          'SNG bot 角色卡名字与 profileFor(序号) 对齐（实际 ' + (card && card.name) + ' / 期望 ' + bpMod.profileFor(seq).name + '）');
+      }
     } else {
       ok(false, 'SNG 开局未产生 game，无法验证筹码');
     }

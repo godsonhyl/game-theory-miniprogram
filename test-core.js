@@ -1273,6 +1273,54 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
     '同花听牌补牌 9 张且描述含「同花」，实际 ' + flush.outs + ' / ' + flush.desc);
 }
 
+/* ⑨ 翻前诈唬分支 RNG 口径修复（2026-12-29 用户反馈「AI 太蠢、打法太单一」）。
+ *
+ * 病根：翻前「抢池 / 诈唬」分支写成 rnd() < bluffFreq，而注入的 ctx.rng 可调用时
+ * 返回的是 uint32 整数（xorshift128+），比较永远为假——bluffFreq 0.9 也 0 次诈唬，
+ * 人格化「激进/诈唬」在翻前完全失效（翻后分支早已统一 rndFloat）。批② 漏改此处。
+ * 此守卫锁：① bluffFreq 生效（1 必诈唬 / 0 必跟注）；② 缺省兜底仍按 aggro 系数；
+ * ③ 诈唬尺度随 bluffSize 增大；④ 同 rng 种子可复现。 */
+{
+  const pfBluffCtx = (style, tag, over) => Object.assign({
+    hole: [c(6, 3), c(6, 2)],   // 88：落「跟注区」（≥ bar 且 < bar+7），诈唬分支的落点
+    board: [], pot: 30, toCall: 20, stack: 1000, currentBet: 20, numActive: 3,
+    style, minRaiseTo: 60, maxRaiseTo: 1000, canRaise: true, bb: 20,
+    positionFactor: 0, rng: P.createRng('pfb-' + tag)
+  }, over || {});
+  const baseStyle = { aggro: 0.5, tight: 0.5, bluffFreq: 1, bluffSize: 0.5, heroCall: 0, slowplay: 0 };
+  const always = P.aiDecide(pfBluffCtx(baseStyle, 'always'));
+  ok(always.action === 'raise' && /诈唬/.test(always.reason),
+    'bluffFreq=1 落跟注区必触发翻前诈唬（旧 rnd() 口径这里恒为跟注），实际 ' + always.action + ' / ' + always.reason);
+  const neverStyle = Object.assign({}, baseStyle, { bluffFreq: 0 });
+  const never = P.aiDecide(pfBluffCtx(neverStyle, 'never'));
+  ok(never.action === 'call' && never.reason === '价格可接受，跟注',
+    'bluffFreq=0 绝不诈唬，走跟注分支，实际 ' + never.action + ' / ' + never.reason);
+  // 缺省 bluffFreq（旧 style 只给 aggro/tight）→ 兜底系数 aggro*0.35：高激进度出诈唬、aggro=0 永不诈唬
+  const cntBluff = function (aggro) {
+    let n = 0;
+    const st = { aggro: aggro, tight: 0.5, bluffSize: 0.5, heroCall: 0, slowplay: 0 };
+    for (let i = 0; i < 200; i++) {
+      const d = P.aiDecide(pfBluffCtx(st, 'agg' + i));
+      if (d.action === 'raise' && /诈唬/.test(d.reason)) n++;
+    }
+    return n;
+  };
+  const bluffsHigh = cntBluff(0.9), bluffsLow = cntBluff(0.1), bluffsZero = cntBluff(0);
+  ok(bluffsHigh > bluffsLow && bluffsLow > 0 && bluffsZero === 0,
+    '缺省 bluffFreq 按 aggro*0.35 兜底（0.9→' + bluffsHigh + '/200 > 0.1→' + bluffsLow + '/200 > 0→' + bluffsZero + '/200）');
+  // bluffSize 调诈唬尺度：重锤 > 小注
+  const sizeOver = { pot: 150, toCall: 20, currentBet: 60, minRaiseTo: 120 };
+  const small = P.aiDecide(pfBluffCtx(Object.assign({}, baseStyle, { bluffSize: 0.2 }), 'sz', sizeOver));
+  const big = P.aiDecide(pfBluffCtx(Object.assign({}, baseStyle, { bluffSize: 1.0 }), 'sz', sizeOver));
+  ok(small.action === 'raise' && big.action === 'raise' && big.amount > small.amount,
+    'bluffSize 越大诈唬加注额越大（' + small.amount + ' < ' + big.amount + '）');
+  // 同 rng 种子可复现（事件溯源回放约束）
+  const repA = P.aiDecide(pfBluffCtx(baseStyle, 'rep'));
+  const repB = P.aiDecide(pfBluffCtx(baseStyle, 'rep'));
+  ok(repA.action === repB.action && repA.amount === repB.amount,
+    '翻前诈唬：同 rng 种子 → 同动作同金额');
+}
+
 console.log('\n【10】行动建议模块');
 const ga = P.createGame({ players: [mkPlayer(0, 1000, true), mkPlayer(1, 1000)], sb: 10, bb: 20, dealerSeat: 0, seed: 'adv' });
 ga.startHand();

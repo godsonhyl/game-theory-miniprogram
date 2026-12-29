@@ -655,7 +655,6 @@
     const style = ctx.style || {};
     const aggressive = style.aggro !== undefined ? style.aggro : 0.5;
     const tight = style.tight !== undefined ? style.tight : 0.5;
-    const rnd = ctx.rng || Math.random;
     const rndFloat = function () {
       // 优先用注入 rng 的 .float（xorshift128+ 全周期均匀）；退化（Math.random）走原生
       const r = ctx.rng;
@@ -765,7 +764,10 @@
       if (holeStrength >= bar) {
         if (toCall === 0) return { action: ACTION.CHECK, amount: 0, reason: '免费看牌' };
         // 诈唬抢池：bluffFreq 覆盖默认 aggressive*0.35 系数，bluffSize 调加注尺度
-        if (rnd() < (bluffFreq !== null ? bluffFreq : aggressive * 0.35)) {
+        // ⚠️ 必须用 rndFloat()：注入的 ctx.rng 是可调用函数返回 uint32 整数（xorshift128+），
+        //    直接 rnd() < bluffFreq（0~1）永远为假 → 翻前诈唬分支在真实对局里完全死掉
+        //    （批② 加 bluffFreq 时漏改这一处，2026-12-29 修复；翻后分支早已统一 rndFloat）。
+        if (rndFloat() < (bluffFreq !== null ? bluffFreq : aggressive * 0.35)) {
           const scale = 2.2 + bluffSize * 1.6;   // 0.5→2.2，1.0→3.8
           return raiseDecision(Math.max(currentBet * scale, toCall * 4 + currentBet), '抢池 / 诈唬');
         }

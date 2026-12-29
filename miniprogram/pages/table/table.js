@@ -18,7 +18,7 @@ const replayStore = require('../../utils/replay-store');   // 对局复盘缓存
 const highlightStore = require('../../utils/highlight-store'); // 高光时刻存档（本地，结算时判定收割）
 const sngStore = require('../../utils/sng-store'); // SNG 结算单存档（本地，复盘页可回看）
 const advisor = require('../../utils/advisor');   // AI 教学提示文案（起手牌分类 + 牌理解释，仅练习模式）
-const botProfiles = require('../../utils/bot-profiles'); // AI 角色档案：5 角色 style + 台词 + 马脚（批②）
+const botProfiles = require('../../utils/bot-profiles'); // AI 角色档案：9 角色 style + 台词 + 马脚（批② + 2026-12-29 补齐 9 人）
 const styleAnalyzer = require('../../utils/style-analyzer'); // 风格分析：analyzeOpponent 给对手画像页用（批⑥）
 
 /**
@@ -4634,7 +4634,7 @@ Page({
 
   /**
    * 构造对手画像角色卡数据。
-   *  - AI 对战（mode==='ai'）：按机器人序号查 botProfiles.profileFor，取性格/打法/马脚；
+   *  - AI 对战 / SNG（mode==='ai'||'sng'）：按机器人序号查 botProfiles.profileFor，取性格/打法/马脚；
    *    打法风格条用纯 CSS width 百分比静态赋值（无 canvas、无 transition）。
    *  - 好友房真人：无固定档案，name 取座位显示名，性格/马脚留空，仅展示本局统计。
    *  本局统计从 game.events 切本手（最后一个 hand_start 之后）调 analyzeOpponent。
@@ -4644,7 +4644,9 @@ Page({
     const p = game.seatOf(seat);
     if (!p) return null;
     // 判机器人序号（同 scheduleAI 口径：小于等于本座位的 Bot 数 - 1）
-    const isAiBot = this.mode === 'ai' && this.botSeats[seat];
+    // SNG 同样有角色档案（bot 由 botLabel 命名、style 走所选 level）——与 AI 桌一致；
+    // 好友房 bot 不走 profile（镜像端无机器人控制权，保持原样）。
+    const isAiBot = (this.mode === 'ai' || this.mode === 'sng') && this.botSeats[seat];
     let botIdx = -1;
     if (isAiBot) {
       botIdx = Math.max(0, game.players.filter(x => this.botSeats[x.seat] && x.seat <= seat).length - 1);
@@ -5952,7 +5954,8 @@ Page({
     if (!p) return;
     // 角色档案（马脚用）：按序号查 botProfiles。botSeats 标记的是机器人座位，
     // 在等待室入座时按序号绑定，此处复用同一序号口径取档案。
-    const isAiBot = this.mode === 'ai' && this.botSeats[seat];
+    // SNG 与 AI 桌一致（角色台词/马脚/对手卡）；好友房 bot 不经此路。
+    const isAiBot = (this.mode === 'ai' || this.mode === 'sng') && this.botSeats[seat];
     const botIdx = isAiBot
       ? Math.max(0, game.players.filter(x => this.botSeats[x.seat] && x.seat <= seat).length - 1)
       : -1;
