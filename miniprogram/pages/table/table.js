@@ -3619,6 +3619,12 @@ Page({
     const adjusted = Object.assign({}, baseStyle);
     const delta = (humanVpip - 0.28) * 0.5;
     adjusted.tight = Math.max(0, Math.min(1, baseStyle.tight + delta));
+    // 读人反制扩展：人类松（高 VPIP）爱跟注 → 诈唬不划算，bot 降诈唬；
+    // 人类紧/易弃（低 VPIP）→ 容易偷下，bot 提诈唬。方向与 tight 镜像。
+    // bluffFreq 为 null（走引擎兜底系数）时不凭空造值，保持 null。
+    if (baseStyle.bluffFreq != null) {
+      adjusted.bluffFreq = Math.max(0, Math.min(1, baseStyle.bluffFreq - delta * 0.6));
+    }
     return adjusted;
   },
 
@@ -6028,6 +6034,8 @@ Page({
           // 传全后 aiDecide 的夹取永远落在引擎合法区间内
           canRaise: legal.canRaise,
           bb: game.bb,
+          // 翻前已有人加注（currentBet > 大盲额）→ 引擎按更强门槛继续，门槛上移
+          facedRaise: game.board.length === 0 && game.currentBet > game.bb,
           // 翻后蒙特卡洛的 rng 种子必须可复现（玩家审视 2026-10-17）：aiDecide 内部
           // 翻后 quickEquity 用本 rng 发牌，种子含 handNo+seat+第 n 次决策 → 同局
           // 回放时 AI 分叉路径逐位还原。翻后每次决策递增 aiStep，避免同手同座位

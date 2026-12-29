@@ -629,7 +629,7 @@
       if (gap === 1) v -= 1;
       else if (gap === 2) v -= 2;
       else if (gap === 3) v -= 4;
-      else if (gap >= 4) v -= 5;
+      else if (gap >= 4) v -= suited ? 3 : 5;   // 同花投机保留小价值，杂色高低张从重扣
       if (suited) v += 2;
       if (r2 >= 10 && r1 - r2 <= 2) v += 1;   // 双高张（Q 以上连张）略加分
       score = v;
@@ -751,7 +751,11 @@
       // ⚠️ 试过更强的 3 + tight*2（入池再降 3~6 个点），但把 AQs 从加注降级成跟注、
       // 66/A5o 从跟注变成弃牌，破坏了 A5+D1 那轮定下的行为契约，故取此档。
       // 实测（真实 4 人桌）：tight 1.0→26.8% 0.72→47.0% 0.5→64.0% 0.28→72.8% 0→85.8%
-      const bar = Math.max(6, threshold * (1 - potOdds * 0.45) + stackPressure * 6 + 2 + tight * 3);
+      // 面对已有加注（facedRaise）：对手范围不宽，继续需要更强的牌——门槛上移。
+      // 缺省 false，未传该字段时旧行为不变。
+      const facedRaise = ctx.facedRaise === true;
+      let bar = Math.max(6, threshold * (1 - potOdds * 0.45) + stackPressure * 6 + 2 + tight * 3);
+      if (facedRaise) bar = bar * 1.15 + 3;
 
       // 加注锋线 bar+7（原 +12）：原锋线高于 AA/KK 之外的一切起手分（QQ/AK 全 limp），
       // 收窄至 +7 让中高对与 AK 进入价值加注区（2026-10-17 评审调参）。
@@ -806,6 +810,28 @@
     // 0（池级以下）→0；1（池级）→+0.03；2（两倍超池）→+0.09；线形收敛上限 0.12
     const sizeAdj = Math.max(-0.04, Math.min(0.12, (betRatio - 0.5) * 0.06));
 
+    // ---- 筹码深度 SPR（2026-12-29 阶段一）：剩余筹码 / 当前底池 ----
+    const spr = pot > 0 ? stack / pot : Infinity;
+    // 隐含赔率放宽：仅对听牌生效，深筹（SPR≥4）允许略亏即时赔率跟，浅筹（SPR≤1.5）不放宽
+    const impliedEdge = draw.outs >= 8
+      ? Math.max(0, Math.min(1, (spr - 1.5) / 2.5)) * 0.06 : 0;
+    // 阻断牌（blocker）：手持高张/同花减少对手持同类组合的可能，边缘跟注略宽。封顶 ±0.03。
+    let blockerBias = 0;
+    const rHole = Math.max(rankOf(hole[0]), rankOf(hole[1]));
+    if (rHole >= 12) blockerBias += 0.02; else if (rHole >= 11) blockerBias += 0.01;
+    if (suitOf(hole[0]) === suitOf(hole[1])) blockerBias += 0.01;
+    blockerBias = Math.max(-0.03, Math.min(0.03, blockerBias));
+    // 牌面纹理：同花听 / 成对公共牌 / 顺子听 任一即为湿润面，否则干燥面。
+    const suitCnt = [0, 0, 0, 0];
+    const rankCnt = new Array(13).fill(0);
+    let rankMask = 0;
+    board.forEach(c => { suitCnt[suitOf(c)]++; rankCnt[rankOf(c)]++; rankMask |= (1 << rankOf(c)); });
+    const boardWet = suitCnt.some(n => n >= 3) || rankCnt.some(n => n >= 2) ||
+      straightOutRanks(rankMask).size > 0;
+    // 纹理因子：干燥面诈唬略多、价值尺度略收；湿润面诈唬收敛、强牌尺度略增。
+    const bluffMul = boardWet ? 0.85 : 1.10;
+    const fracMul = boardWet ? 1.05 : 0.95;
+
     /* ---- 牌力分档（2026-10-19 资深玩家 review 第三轮）----
      * 旧实现只有一条线 equity > 0.66 就「价值加注」，且加注量恒为
      * currentBet * (1.7 + aggro*0.6) —— 与自己的牌力**完全无关**。
@@ -829,7 +855,7 @@
     // frac = 「加注到当前底池的几倍」的增量部分。真人价值加注的标杆尺度：
     //   薄价值 ~1.4 池（跟注+小加）、标准 ~1.7 池、超强 ~2.0 池（近乎全下压力）。
     // 旧值 0.5/0.75/1.2 → 换算成 1.5/1.75/2.2 倍池，最高档超了 2 倍池显得离谱。
-    const tierFrac = [0, 0.40, 0.70, 1.00][valueTier] * sizeScale;
+    const tierFrac = [0, 0.40, 0.70, 1.00][valueTier] * sizeScale * fracMul;
     const tierBetTo = function () {
       // 价值加注的标准口径：raiseTo = 当前底池 × (1 + frac)。
       // ⚠️ 踩过三次，记录一下口径演进，避免后人再试错：
@@ -864,7 +890,7 @@
         // 即便如此仍按 slowplay 概率打折，保留人设的「挖坑」手感。
         const nutted = equity >= 0.95;
         const streetsLeft = board.length < 5;
-        if (nutted && streetsLeft && rndFloat() < slowplay) {
+        if (nutted && streetsLeft && spr >= 2 && rndFloat() < slowplay) {
           return { action: ACTION.CHECK, amount: 0, reason: '慢打诱敌' };
         }
         // 主动下注无 currentBet（=0）时，用底池比例直接下注
@@ -887,9 +913,9 @@
     // 收紧：多人底池要求更高胜率（多一个对手，成牌概率要打折）。
     // 0.06 → 0.10 基准，多人再叠加，最多 +0.06。
     const multiAdj = Math.max(0, Math.min(0.06, (numActive - 2) * 0.03));
-    if (equity > potOdds + 0.10 + sizeAdj + multiAdj) {
-      // 半诈唬：bluffFreq 覆盖默认 aggressive*0.28 系数
-      if (rndFloat() < (bluffFreq !== null ? bluffFreq : aggressive * 0.28) && equity > 0.45) {
+    if (equity > potOdds + 0.10 + sizeAdj + multiAdj - impliedEdge - blockerBias) {
+      // 半诈唬：bluffFreq 覆盖默认 aggressive*0.28 系数，湿润面按纹理因子收敛
+      if (rndFloat() < (bluffFreq !== null ? bluffFreq : aggressive * 0.28) * bluffMul && equity > 0.45) {
         return raiseDecision(currentBet * 2.1, '半诈唬加注');
       }
       return { action: ACTION.CALL, amount: toCall, reason: '赔率合理，跟注' };

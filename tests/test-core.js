@@ -1321,6 +1321,37 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
     '翻前诈唬：同 rng 种子 → 同动作同金额');
 }
 
+/* ⑨.6 阶段一 AI 智能提升守卫（2026-12-29）：
+ * ① 面对已有加注（facedRaise）翻前门槛上移：同一边缘牌由跟注转弃牌，超强强牌仍不弃；
+ * ② 浅筹（SPR<2）坚果牌关闭慢打——短码不挖坑，必须下注/收价值。 */
+{
+  const pfCtx = (hole, over) => Object.assign({
+    hole, board: [], pot: 30, toCall: 20, stack: 1000, currentBet: 20, numActive: 3,
+    style: { aggro: 0.5, tight: 0.5, bluffFreq: 0, bluffSize: 0.5, heroCall: 0, slowplay: 0 },
+    minRaiseTo: 60, maxRaiseTo: 1000, canRaise: true, bb: 20, positionFactor: 0,
+    rng: P.createRng('pf-s1')
+  }, over || {});
+  const edge = [c(4, 3), c(4, 2)];            // 66：旧口径落跟注区
+  const dOpen = P.aiDecide(pfCtx(edge));
+  const dRaise = P.aiDecide(pfCtx(edge, { facedRaise: true }));
+  ok(dOpen.action === 'call', '面对无人加注：66 跟注，实际 ' + dOpen.action);
+  ok(dRaise.action === 'fold', '面对已有加注：66 门槛上移转弃牌，实际 ' + dRaise.action);
+  const aa = [c(12, 1), c(12, 2)];
+  const dAA = P.aiDecide(pfCtx(aa, { facedRaise: true }));
+  ok(dAA.action !== 'fold', '面对已有加注：AA 超强强牌不弃，实际 ' + dAA.action);
+
+  // 浅筹（SPR<2）坚果关闭慢打
+  const postBoard = [c(12, 0), c(11, 0), c(2, 1)];
+  const postCtx = (stack, over) => Object.assign({
+    hole: [c(12, 1), c(12, 2)], board: postBoard, pot: 100, toCall: 0, stack, currentBet: 0, numActive: 2,
+    positionFactor: 0.5, style: { aggro: 0.5, tight: 0.5, bluffFreq: 0, bluffSize: 0.5, heroCall: 0, slowplay: 1 },
+    minRaiseTo: 100, maxRaiseTo: 1000, canRaise: true, bb: 20, rng: P.createRng('post-s1')
+  }, over || {});
+  const shallow = P.aiDecide(postCtx(100));   // SPR = 1
+  ok(shallow.action !== 'check' || shallow.reason !== '慢打诱敌',
+    '浅筹（SPR<2）坚果不慢打，实际 ' + shallow.action + ' / ' + shallow.reason);
+}
+
 console.log('\n【10】行动建议模块');
 const ga = P.createGame({ players: [mkPlayer(0, 1000, true), mkPlayer(1, 1000)], sb: 10, bb: 20, dealerSeat: 0, seed: 'adv' });
 ga.startHand();

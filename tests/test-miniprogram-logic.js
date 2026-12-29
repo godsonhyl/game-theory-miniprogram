@@ -5051,6 +5051,16 @@ while (guard++ < 400) {
       'scheduleAI B1：旧位置映射 pf<=1→0.9 已退役（空座位混入的旧口径）');
     ok(/n === 2/.test(tableSrc),
       'scheduleAI B1：HU 局单独分支（翻前给固定 0.5）');
+
+    // ---- 读人反制扩展：诈唬频率随 VPIP 镜像调整（2026-12-29 阶段二）----
+    const loose = cfg._adjustTightByVpip({ aggro: 0.5, tight: 0.5, bluffFreq: 0.25 }, 0.45);
+    ok(loose.tight > 0.5 && loose.bluffFreq < 0.25,
+      '人类松（VPIP 高）：bot 收紧且降诈唬（tight ' + loose.tight.toFixed(2) + ', bluff ' + loose.bluffFreq.toFixed(2) + ')');
+    const tightPlayer = cfg._adjustTightByVpip({ aggro: 0.5, tight: 0.5, bluffFreq: 0.25 }, 0.15);
+    ok(tightPlayer.tight < 0.5 && tightPlayer.bluffFreq > 0.25,
+      '人类紧（VPIP 低）：bot 放松且提诈唬（tight ' + tightPlayer.tight.toFixed(2) + ', bluff ' + tightPlayer.bluffFreq.toFixed(2) + ')');
+    const nullBluff = cfg._adjustTightByVpip({ tight: 0.5, bluffFreq: null }, 0.45);
+    ok(nullBluff.bluffFreq === null, 'bluffFreq 为 null 时保持 null（不凭空造值）');
   }
 
   /* ---------- 回归：AI 对战「还没点准备就绪，牌局就自己开始了」 ----------
