@@ -1274,6 +1274,68 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
   ok(airRate === 0, '对子面低张空气绝不主动下注（不偷纯空气），实际 ' + (airRate * 100).toFixed(0) + '%');
 }
 
+/* ⑦c 阶段三：薄价值加注 / check-raise 埋伏 / 半诈唬尺度池化 / 对手范围倾向。 */
+{
+  const cc = (r, s) => (r << 2) | s;
+
+  // —— 薄价值加注：tier1 干燥单挑可小加注；多人底池收敛只跟注 ——
+  const thinHole = [cc(7, 1), cc(6, 3)], thinBoard = [cc(9, 2), cc(6, 1), cc(2, 0)];
+  const thinEq = P.quickEquity(thinHole, thinBoard, 1, 1200, P.createRng('thin-eq')).equity;
+  const thinTier = thinEq >= 0.88 ? 3 : thinEq >= 0.74 ? 2 : thinEq >= 0.62 ? 1 : 0;
+  const thinStyle = { aggro: 0.5, tight: 0.5, bluffFreq: 0, bluffSize: 0.5, heroCall: 0, slowplay: 0 };
+  const thinCtx = (na, i) => ({
+    hole: thinHole, board: thinBoard, pot: 100, toCall: 50, stack: 1000, currentBet: 50,
+    numActive: na, positionFactor: 0.5, style: thinStyle,
+    minRaiseTo: 100, maxRaiseTo: 1000, canRaise: true, bb: 20, rng: P.createRng('thin-' + na + '-' + i)
+  });
+  let thinHeadsUp = 0, thinMulti = 0;
+  for (let i = 0; i < 120; i++) {
+    if (P.aiDecide(thinCtx(2, i)).action === 'raise') thinHeadsUp++;
+    if (P.aiDecide(thinCtx(3, i)).action === 'raise') thinMulti++;
+  }
+  ok(thinTier === 1, '薄价值测试牌落 tier1（eq ' + thinEq.toFixed(2) + '）');
+  ok(thinHeadsUp > 0, 'tier1 干燥单挑可薄价值加注，实际 ' + thinHeadsUp + '/120');
+  ok(thinMulti === 0, 'tier1 多人底池不薄价值加注，实际 ' + thinMulti + '/120');
+
+  // —— check-raise 埋伏：非坚果 tier2 干燥单挑 slowplay>0 按概率过牌引诱 ——
+  const crHole = [cc(10, 1), cc(10, 2)], crBoard = [cc(12, 2), cc(5, 1), cc(0, 0)];
+  const crStyle = { aggro: 0.5, tight: 0.5, bluffFreq: 0, bluffSize: 0.5, heroCall: 0, slowplay: 1 };
+  let crSeen = 0;
+  for (let i = 0; i < 120; i++) {
+    const d = P.aiDecide({ hole: crHole, board: crBoard, pot: 100, toCall: 0, stack: 1000, currentBet: 0,
+      numActive: 2, positionFactor: 0.5, style: crStyle, minRaiseTo: 0, maxRaiseTo: 1000, canRaise: true, bb: 20,
+      rng: P.createRng('cr-' + i) });
+    if (d.action === 'check' && d.reason === '过牌埋伏（check-raise）') crSeen++;
+  }
+  ok(crSeen > 0, '非坚果 tier2 干燥单挑可 check-raise 埋伏过牌，实际 ' + crSeen + '/120');
+
+  // —— 半诈唬尺度池化：听牌加注额落 1.2~2.4 池（200 底池 → 240~480）——
+  const drawHole = [cc(3, 3), cc(4, 3)], drawBoard = [cc(0, 3), cc(5, 3), cc(11, 0)];
+  const bluffStyle = { aggro: 0.9, tight: 0.1, bluffFreq: 0.95, bluffSize: 0.8, heroCall: 0.5, slowplay: 0 };
+  const bluffAmts = [];
+  for (let i = 0; i < 120; i++) {
+    const d = P.aiDecide({ hole: drawHole, board: drawBoard, pot: 200, toCall: 80, stack: 800, currentBet: 80,
+      numActive: 2, positionFactor: 0.5, style: bluffStyle, minRaiseTo: 160, maxRaiseTo: 880, canRaise: true,
+      bb: 20, opponentTendency: 0.5, rng: P.createRng('bz-' + i) });
+    if (d.action === 'raise') bluffAmts.push(d.amount);
+  }
+  ok(bluffAmts.length > 0, '听牌局高诈唬频率产生半诈唬加注，实际 ' + bluffAmts.length + '/120');
+  bluffAmts.forEach(a => ok(a >= 240 && a <= 480, '半诈唬加注落在 1.2~2.4 池，实际 ' + (a / 200).toFixed(2) + ' 池'));
+
+  // —— 对手范围倾向：紧对手易弃 → 诈唬略多；松对手跟注宽 → 诈唬收敛 ——
+  const tendCtx = (tend, i) => ({
+    hole: drawHole, board: drawBoard, pot: 200, toCall: 80, stack: 800, currentBet: 80,
+    numActive: 2, positionFactor: 0.5, style: bluffStyle, minRaiseTo: 160, maxRaiseTo: 880, canRaise: true,
+    bb: 20, opponentTendency: tend, rng: P.createRng('tend-' + tend + '-' + i)
+  });
+  let tightR = 0, looseR = 0;
+  for (let i = 0; i < 120; i++) {
+    if (P.aiDecide(tendCtx(0.1, i)).action === 'raise') tightR++;
+    if (P.aiDecide(tendCtx(0.9, i)).action === 'raise') looseR++;
+  }
+  ok(tightR >= looseR, '紧对手诈唬加注率 ≥ 松对手（' + tightR + ' vs ' + looseR + '）');
+}
+
 /* ⑧ 听牌术语正确性（新手可玩性 review 2026-10-19）。
  *
  * 病根：detectDraws 的顺子听牌子句把 stOuts.size（可补的点数个数）的判据

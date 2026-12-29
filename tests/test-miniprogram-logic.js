@@ -5041,6 +5041,14 @@ while (guard++ < 400) {
     ok(/style:\s*aiStyle/.test(tableSrc),
       'table.js scheduleAI 传 style: aiStyle（不碰 p.style 原对象）');
 
+    // ---- 阶段三：对手范围倾向仅 expert + 样本充足传入，否则 null 不调整 ----
+    ok(/let opponentTendency = null/.test(tableSrc),
+      'scheduleAI 对手倾向默认 null（非 expert/样本不足不调整）');
+    ok(/opponentTendency = humanVpip/.test(tableSrc),
+      'expert 反制分支传入人类 VPIP 作为对手倾向');
+    ok(/opponentTendency,/.test(tableSrc),
+      'aiDecide ctx 透传 opponentTendency');
+
     // ---- B1 位置因子行动序位（玩家审视 2026-10-17）----
     // 静态守卫：旧口径（seat 序差直接映射）必须退役，新口径走 rank/lateness 归一。
     ok(/const rank = \(actIdx - dlrIdx \+ n\) % n;/.test(tableSrc),

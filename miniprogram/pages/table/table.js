@@ -6014,9 +6014,12 @@ Page({
         // （多偷池）。用 Object.assign 副本注入，不碰 p.style 原对象。零引擎改动：
         // 引擎 aiDecide 读 ctx.style.tight，此处调的就是它读到的值，签名不变。
         let aiStyle = p.style;
+        let opponentTendency = null;
         if (this.mode === 'ai' && this.level === 'expert' && this._humanVpipHands >= 3) {
           const humanVpip = this._humanVpipCount / this._humanVpipHands;
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
+          // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。
+          opponentTendency = humanVpip;
         }
         const d = P.aiDecide({
           hole: p.hole,
@@ -6036,6 +6039,8 @@ Page({
           bb: game.bb,
           // 翻前已有人加注（currentBet > 大盲额）→ 引擎按更强门槛继续，门槛上移
           facedRaise: game.board.length === 0 && game.currentBet > game.bb,
+          // 对手范围倾向（0 紧 ~1 松），非 expert 或样本不足时为 null，引擎不调整
+          opponentTendency,
           // 翻后蒙特卡洛的 rng 种子必须可复现（玩家审视 2026-10-17）：aiDecide 内部
           // 翻后 quickEquity 用本 rng 发牌，种子含 handNo+seat+第 n 次决策 → 同局
           // 回放时 AI 分叉路径逐位还原。翻后每次决策递增 aiStep，避免同手同座位

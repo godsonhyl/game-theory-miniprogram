@@ -875,6 +875,37 @@
       return Math.min(want, Math.max(cap, currentBet + toCall));
     };
 
+    // ---- 范围分层（2026-12-29 阶段三）：价值区 / 半诈唬听牌区 / 诈唬空气区 ----
+    // 决策与下注标注按层归类，便于价值/诈唬尺度与频率区分。
+    const rangeBand = valueTier > 0 ? 'value'
+      : (draw.outs >= 6 || equity > 0.30) ? 'draw' : 'bluff';
+
+    // ---- 价值:诈唬平衡（2026-12-29 阶段三）----
+    // 诈唬下注 f 池时，对手跟注所需赔率为 f/(1+f)；平衡策略下诈唬:价值 ≈ f/(1+f)。
+    // 用半诈唬尺度反推诈唬频率上限，避免高诈唬人格把空气下得过宽被抓。
+    // bluffFrac 随听牌强度缩放：两头/同花听(outs≥8) 0.55，卡顺/弱听 0.35，再乘
+    // 人格诈唬尺度与纹理因子（湿润面收敛）。
+    const bluffFracBase = draw.outs >= 8 ? 0.55 : 0.35;
+    const bluffFrac = bluffFracBase * (0.8 + bluffSize * 0.4) * bluffMul;
+    const bluffToValueRatio = bluffFrac / (1 + bluffFrac);
+    // 平衡后的诈唬频率：取人格设定与平衡上限的较小值；兜底系数同步收敛。下限 0.15 保听牌施压。
+    const balancedBluffFreq = bluffFreq !== null
+      ? Math.min(bluffFreq, Math.max(0.15, bluffToValueRatio))
+      : Math.min(aggressive * 0.28, Math.max(0.15, bluffToValueRatio));
+
+    // ---- 对手范围倾向（2026-12-29 阶段三）----
+    // ctx.opponentTendency 0 紧 ~1 松（null/缺省不调整）。紧对手易弃牌 → 诈唬略提、
+    // 边缘牌不陪；松对手跟注宽 → 诈唬收敛、价值跟注略宽。信号由调用方（table.js
+    // 滚动 VPIP）折算传入，引擎只做轻量修正，不做跨手对手建模。
+    const oppTendency = (ctx.opponentTendency === undefined || ctx.opponentTendency === null)
+      ? null : Math.max(0, Math.min(1, ctx.opponentTendency));
+    let oppBluffMul = 1;
+    let oppCallAdj = 0;
+    if (oppTendency !== null) {
+      if (oppTendency < 0.35) { oppBluffMul = 1.10; oppCallAdj = +0.01; }
+      else if (oppTendency > 0.65) { oppBluffMul = 0.80; oppCallAdj = -0.02; }
+    }
+
     if (toCall === 0) {
       if (valueTier > 0 || (draw.outs >= 8 && equity > 0.42)) {
         // 慢打诱敌：强牌按概率过牌喂对手一手，诱其下注后再反加。
@@ -893,16 +924,22 @@
         if (nutted && streetsLeft && spr >= 2 && rndFloat() < slowplay) {
           return { action: ACTION.CHECK, amount: 0, reason: '慢打诱敌' };
         }
+        // check-raise 埋伏：次强价值牌干燥面单挑深筹，按更保守概率过牌引诱；
+        // 对手下注后由下一条街的价值加注线承接，形成过牌-加注。非坚果不做挖坑式慢打。
+        if (!nutted && valueTier >= 2 && !boardWet && numActive === 2 && streetsLeft && spr >= 2 &&
+            rndFloat() < slowplay * 0.5) {
+          return { action: ACTION.CHECK, amount: 0, reason: '过牌埋伏（check-raise）' };
+        }
         // 主动下注无 currentBet（=0）时，用底池比例直接下注
         return raiseDecision(
           valueTier > 0 ? Math.round(pot * tierFrac) : Math.round(pot * (0.5 + aggressive * 0.35)),
           valueTier >= 3 ? '强牌价值下注' : (valueTier === 2 ? '价值下注' : '薄价值下注')
         );
       }
-      // 持续下注（c-bet）：干燥面 + 高张阻断/中等听牌，按诈唬频率小注偷池。
+      // 持续下注（c-bet）：干燥面 + 高张阻断/中等听牌，按平衡诈唬频率小注偷池。
       // 湿润面空气下注被跟注率高，不偷；纯无阻断的两高张空气不施压。
       const cbetEligible = !boardWet && (rHole >= 11 || draw.outs >= 6) && equity > 0.30;
-      if (cbetEligible && rndFloat() < (bluffFreq !== null ? bluffFreq : aggressive * 0.30) * bluffMul) {
+      if (cbetEligible && rndFloat() < balancedBluffFreq * bluffMul * oppBluffMul) {
         return raiseDecision(Math.round(pot * 0.4), '持续下注偷池');
       }
       return { action: ACTION.CHECK, amount: 0, reason: '控池过牌' };
@@ -914,15 +951,26 @@
     if (valueTier >= 2) {
       return raiseDecision(tierBetTo(), valueTier >= 3 ? '强牌价值加注' : '价值加注');
     }
+    // 薄价值加注：顶对类(tier1)干燥面单挑可小加注榨取；湿润面/多人底池只跟注控池。
+    const thinValueEligible = valueTier === 1 && !boardWet && numActive === 2 && equity >= 0.66;
+    if (thinValueEligible && rndFloat() < 0.4 + aggressive * 0.3) {
+      const thinFrac = 0.40 * sizeScale * fracMul;
+      const thinWant = Math.max(Math.round(pot * (1 + thinFrac)), currentBet + toCall);
+      return raiseDecision(thinWant, '薄价值加注');
+    }
     // 跟注线：旧实现是 potOdds + 0.06 + sizeAdj，顶对级别的牌在单挑里几乎必跟
     // （实测翻后弃牌率仅 3~9%，真人 40%+），被利用的空间极大。现按位置/对手数
     // 收紧：多人底池要求更高胜率（多一个对手，成牌概率要打折）。
     // 0.06 → 0.10 基准，多人再叠加，最多 +0.06。
     const multiAdj = Math.max(0, Math.min(0.06, (numActive - 2) * 0.03));
-    if (equity > potOdds + 0.10 + sizeAdj + multiAdj - impliedEdge - blockerBias) {
-      // 半诈唬：bluffFreq 覆盖默认 aggressive*0.28 系数，湿润面按纹理因子收敛
-      if (rndFloat() < (bluffFreq !== null ? bluffFreq : aggressive * 0.28) * bluffMul && equity > 0.45) {
-        return raiseDecision(currentBet * 2.1, '半诈唬加注');
+    if (equity > potOdds + 0.10 + sizeAdj + multiAdj - impliedEdge - blockerBias + oppCallAdj) {
+      // 半诈唬：频率按价值:诈唬平衡上限 + 对手倾向收敛；尺度改底池比例（听牌越强注越大），
+      // 不再固定按对手注 2.1 倍。
+      if (rndFloat() < balancedBluffFreq * bluffMul * oppBluffMul && equity > 0.45) {
+        return raiseDecision(
+          Math.max(Math.round(pot * (1 + bluffFrac)), currentBet + toCall),
+          '半诈唬加注'
+        );
       }
       return { action: ACTION.CALL, amount: toCall, reason: '赔率合理，跟注' };
     }
