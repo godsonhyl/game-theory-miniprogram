@@ -551,11 +551,13 @@ Page({
     this._humanVpipHands = 0;
     this._humanVpipCount = 0;
     this._humanActedThisHand = false;
-    // 阶段四：翻后面对下注动作滚动计数（fold/call/raise-allin），折算翻后弃牌率反制诈唬。
-    // 与翻前 VPIP 同口径：仅 mode==='ai' 统计，纯实例字段不进 setData/指纹。
-    this._humanPostFold = 0;
-    this._humanPostCall = 0;
-    this._humanPostRaise = 0;
+    // 阶段四/五：翻后面对下注动作滚动计数（fold/call/raise-allin），折算弃牌率/侵略性。
+    // 阶段六：按牌面纹理 dry/wet 分桶——干燥面与湿润面的动作倾向分别归纳，决策时
+    // 按当前牌面纹理取对应桶。与翻前 VPIP 同口径：仅 mode==='ai' 统计，纯实例字段。
+    this._postByTexture = {
+      dry: { fold: 0, call: 0, raise: 0 },
+      wet: { fold: 0, call: 0, raise: 0 }
+    };
     this.chatSeq = this.chatSeq || 0;
     // #14 批二：动作文案渲染态（座位 → { text, cls }）。三端统一存储——
     // AI 端 scheduleAI 写、房主端 applyFriendAction 写（看好友）、镜像端
@@ -5507,11 +5509,14 @@ Page({
       if (action === 'call' || action === 'raise' || action === 'allin') this._humanVpipCount++;
       this._humanActedThisHand = true;
     }
-    // 阶段四：翻后面对下注动作计数（toCallBefore>0）。check/过牌发生在 toCall=0，不计入分母。
+    // 阶段四/五/六：翻后面对下注动作计数（toCallBefore>0），按牌面纹理 dry/wet 分桶。
+    // check/过牌发生在 toCall=0，不计入分母。
     if (this.mode === 'ai' && streetBefore !== P.STREET.PREFLOP && toCallBefore > 0) {
-      if (action === 'fold') this._humanPostFold++;
-      else if (action === 'call') this._humanPostCall++;
-      else if (action === 'raise' || action === 'allin') this._humanPostRaise++;
+      const tex = P.boardTexture(game.board);
+      const bucket = this._postByTexture[tex];
+      if (action === 'fold') bucket.fold++;
+      else if (action === 'call') bucket.call++;
+      else if (action === 'raise' || action === 'allin') bucket.raise++;
     }
     myActText = text;
     myActCls = cls;
@@ -6035,12 +6040,14 @@ Page({
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
           // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。
           opponentTendency = humanVpip;
-          // 阶段四：翻后弃牌率（样本≥3）作为诈唬反制信号——易弃牌的对手多诈唬。
-          const postTotal = this._humanPostFold + this._humanPostCall + this._humanPostRaise;
+          // 阶段六：按当前牌面纹理取 dry/wet 桶；桶内样本≥3 才折算弃牌率/加注率，
+          // 不足则为 null（本纹理不反制），不跨纹理混用。
+          const tex = P.boardTexture(game.board);
+          const b = this._postByTexture[tex];
+          const postTotal = b.fold + b.call + b.raise;
           if (postTotal >= 3) {
-            opponentFoldFreq = this._humanPostFold / postTotal;
-            // 阶段五：翻后加注率（侵略性）——侵略高的对手少半诈唬、边缘跟注收紧。
-            opponentAggro = this._humanPostRaise / postTotal;
+            opponentFoldFreq = b.fold / postTotal;
+            opponentAggro = b.raise / postTotal;
           }
         }
         const d = P.aiDecide({

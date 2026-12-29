@@ -460,6 +460,17 @@ d = P.detectDraws([H.HA, H.H7], [H.CA, H.C9, H.H5]);
 ok(d.outs >= 5 && d.outs <= 15, '底对 + 同花听复合 outs 落在 [5,15] 区间，实际 ' + d.outs);
 
 // ——————————————————————————————————————————————
+// boardTexture：干燥/湿润口径守卫（引擎与 table.js 对手统计共用同一判定）
+// ——彩虹无对无顺听为 dry；同花听 / 公共牌成对 / 顺子听任一命中为 wet。
+{
+  strictEq(P.boardTexture([c(0, 0), c(5, 2), c(10, 1)]), 'dry', '彩虹无对无顺听 → dry');
+  strictEq(P.boardTexture([c(2, 1), c(3, 1), c(6, 1)]), 'wet', '三同花面 → wet');
+  strictEq(P.boardTexture([c(12, 3), c(12, 0), c(4, 2)]), 'wet', '公共牌成对 → wet');
+  strictEq(P.boardTexture([c(4, 0), c(5, 2), c(7, 1), c(8, 3)]), 'wet', '四张面 6-7-9-T 卡 8 顺听 → wet');
+  strictEq(typeof P.boardTexture, 'function', 'boardTexture 已导出供 table.js 复用');
+}
+
+// ——————————————————————————————————————————————
 // D3（2026-10-17 评审）：lastAggressor 必须「只在真实超额加注时」指向加注者
 // ——跟注/弃牌/盲注不改写，换街重置为 null（供当街 c-bet 判断参考）。
 {

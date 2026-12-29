@@ -5000,9 +5000,9 @@ while (guard++ < 400) {
     ok(/_humanVpipHands\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanVpipHands=0');
     ok(/_humanVpipCount\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanVpipCount=0');
     ok(/_humanActedThisHand\s*=\s*false/.test(tableSrc), 'table.js onLoad 初始化 _humanActedThisHand=false');
-    ok(/_humanPostFold\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanPostFold=0');
-    ok(/_humanPostCall\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanPostCall=0');
-    ok(/_humanPostRaise\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanPostRaise=0');
+    ok(/_postByTexture\s*=\s*\{/.test(tableSrc), 'table.js onLoad 初始化 _postByTexture 纹理分桶');
+    ok(/dry:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'dry 桶 fold/call/raise 归零');
+    ok(/wet:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'wet 桶 fold/call/raise 归零');
 
     // ---- _adjustTightByVpip 方法 ----
     ok(/_adjustTightByVpip\s*\(/.test(tableSrc), 'table.js 定义 _adjustTightByVpip 方法');
@@ -5034,9 +5034,10 @@ while (guard++ < 400) {
     ok(/_humanActedThisHand\s*=\s*true/.test(tableSrc),
       'table.js 翻前任意动作设 _humanActedThisHand=true（startHand 边界累加用）');
     // 阶段四：翻后面对下注动作计数
-    ok(/_humanPostFold\+\+/.test(tableSrc), 'doAct 翻后面对下注弃牌计数 _humanPostFold++');
-    ok(/_humanPostCall\+\+/.test(tableSrc), 'doAct 翻后跟注计数 _humanPostCall++');
-    ok(/_humanPostRaise\+\+/.test(tableSrc), 'doAct 翻后加注计数 _humanPostRaise++');
+    ok(/P\.boardTexture\(game\.board\)/.test(tableSrc), 'doAct 按 boardTexture 取纹理桶');
+    ok(/bucket\.fold\+\+/.test(tableSrc), 'doAct 翻后弃牌计入纹理桶 fold++');
+    ok(/bucket\.call\+\+/.test(tableSrc), 'doAct 翻后跟注计入纹理桶 call++');
+    ok(/bucket\.raise\+\+/.test(tableSrc), 'doAct 翻后加注计入纹理桶 raise++');
 
     // ---- startHand 边界累加 ----
     ok(/_humanVpipHands\+\+/.test(tableSrc),
@@ -5057,13 +5058,15 @@ while (guard++ < 400) {
       'aiDecide ctx 透传 opponentTendency');
     // 阶段四：翻后弃牌率反制
     ok(/let opponentFoldFreq = null/.test(tableSrc), 'scheduleAI 翻后弃牌率默认 null');
-    ok(/opponentFoldFreq = this\._humanPostFold \/ postTotal/.test(tableSrc),
-      '样本≥3 折算翻后弃牌率 _humanPostFold/postTotal');
+    ok(/const b = this\._postByTexture\[tex\]/.test(tableSrc),
+      'scheduleAI 取当前纹理桶 _postByTexture[tex]');
+    ok(/opponentFoldFreq = b\.fold \/ postTotal/.test(tableSrc),
+      '样本≥3 折算当前纹理桶弃牌率 b.fold/postTotal');
     ok(/opponentFoldFreq,/.test(tableSrc), 'aiDecide ctx 透传 opponentFoldFreq');
     // 阶段五：翻后加注率（侵略性）反制
     ok(/let opponentAggro = null/.test(tableSrc), 'scheduleAI 翻后加注率默认 null');
-    ok(/opponentAggro = this\._humanPostRaise \/ postTotal/.test(tableSrc),
-      '样本≥3 折算翻后加注率 _humanPostRaise/postTotal');
+    ok(/opponentAggro = b\.raise \/ postTotal/.test(tableSrc),
+      '样本≥3 折算当前纹理桶加注率 b.raise/postTotal');
     ok(/opponentAggro,/.test(tableSrc), 'aiDecide ctx 透传 opponentAggro');
 
     // ---- B1 位置因子行动序位（玩家审视 2026-10-17）----

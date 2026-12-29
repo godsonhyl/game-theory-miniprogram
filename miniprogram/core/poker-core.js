@@ -215,6 +215,22 @@
   }
 
   /**
+   * 牌面纹理：'wet' 湿润（同花听 / 成对公共牌 / 顺子听）/ 'dry' 干燥。
+   * aiDecide 与 table.js 对手统计共用同一口径，避免两处判定漂移。
+   */
+  function boardTexture(board) {
+    const suitCnt = [0, 0, 0, 0];
+    const rankCnt = new Array(13).fill(0);
+    let rankMask = 0;
+    (board || []).forEach(c => {
+      suitCnt[suitOf(c)]++; rankCnt[rankOf(c)]++; rankMask |= (1 << rankOf(c));
+    });
+    const wet = suitCnt.some(n => n >= 3) || rankCnt.some(n => n >= 2) ||
+      straightOutRanks(rankMask).size > 0;
+    return wet ? 'wet' : 'dry';
+  }
+
+  /**
    * 5~7 张牌评估。
    * @returns {{cat, ranks, best, name, score}}
    */
@@ -822,12 +838,7 @@
     if (suitOf(hole[0]) === suitOf(hole[1])) blockerBias += 0.01;
     blockerBias = Math.max(-0.03, Math.min(0.03, blockerBias));
     // 牌面纹理：同花听 / 成对公共牌 / 顺子听 任一即为湿润面，否则干燥面。
-    const suitCnt = [0, 0, 0, 0];
-    const rankCnt = new Array(13).fill(0);
-    let rankMask = 0;
-    board.forEach(c => { suitCnt[suitOf(c)]++; rankCnt[rankOf(c)]++; rankMask |= (1 << rankOf(c)); });
-    const boardWet = suitCnt.some(n => n >= 3) || rankCnt.some(n => n >= 2) ||
-      straightOutRanks(rankMask).size > 0;
+    const boardWet = boardTexture(board) === 'wet';
     // 纹理因子：干燥面诈唬略多、价值尺度略收；湿润面诈唬收敛、强牌尺度略增。
     const bluffMul = boardWet ? 0.85 : 1.10;
     const fracMul = boardWet ? 1.05 : 0.95;
@@ -1754,6 +1765,7 @@
     evaluate, compare, rankEval,
     buildSidePots,
     preflopScore, detectDraws, aiDecide, quickEquity, advise,
+    boardTexture,
     createGame
   };
 });
