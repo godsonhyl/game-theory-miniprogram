@@ -1245,6 +1245,35 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
   ok(weakCheckSlow === 0, '非坚果牌（顶对）绝不触发慢打，实际 ' + weakCheckSlow + '/300');
 }
 
+/* ⑦b 持续下注（c-bet）：干燥面高张阻断可按诈唬频率偷池；对子面纯低张空气不偷。 */
+{
+  const cc = (r, s) => (r << 2) | s;
+  const cbetStyle = { aggro: 0.5, tight: 0.5, bluffFreq: 0.3, bluffSize: 0.5, heroCall: 0, slowplay: 0 };
+  const betRate = function (hole, board, tag) {
+    let bet = 0, n = 300;
+    for (let i = 0; i < n; i++) {
+      const d = P.aiDecide({
+        hole, board, pot: 100, toCall: 0, stack: 1000, currentBet: 0,
+        numActive: 2, positionFactor: 0.5, style: cbetStyle,
+        minRaiseTo: 0, maxRaiseTo: 1000, canRaise: true, bb: 20,
+        rng: P.createRng('cb-' + tag + '-' + i)
+      });
+      if (d.action !== 'check') bet++;
+    }
+    return bet / n;
+  };
+  // 干燥面两高张阻断（A♣ K♥ / 2♠ 7♦ J♣）：应按频率有一定比例 c-bet 下注
+  const dryHole = [cc(12, 2), cc(11, 3)];
+  const dryBoard = [cc(0, 0), cc(5, 1), cc(9, 2)];
+  const dryRate = betRate(dryHole, dryBoard, 'dry');
+  ok(dryRate > 0.15, '干燥面高张阻断会持续下注（c-bet），实际 ' + (dryRate * 100).toFixed(0) + '%');
+  // 对子面低张空气（2♣ 3♦ / J♣ J♦ 7♠）：无阻断、equity 低，绝不主动下注
+  const airHole = [cc(1, 0), cc(2, 3)];
+  const pairBoard = [cc(9, 2), cc(9, 1), cc(5, 0)];
+  const airRate = betRate(airHole, pairBoard, 'air');
+  ok(airRate === 0, '对子面低张空气绝不主动下注（不偷纯空气），实际 ' + (airRate * 100).toFixed(0) + '%');
+}
+
 /* ⑧ 听牌术语正确性（新手可玩性 review 2026-10-19）。
  *
  * 病根：detectDraws 的顺子听牌子句把 stOuts.size（可补的点数个数）的判据

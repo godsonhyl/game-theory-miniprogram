@@ -899,6 +899,12 @@
           valueTier >= 3 ? '强牌价值下注' : (valueTier === 2 ? '价值下注' : '薄价值下注')
         );
       }
+      // 持续下注（c-bet）：干燥面 + 高张阻断/中等听牌，按诈唬频率小注偷池。
+      // 湿润面空气下注被跟注率高，不偷；纯无阻断的两高张空气不施压。
+      const cbetEligible = !boardWet && (rHole >= 11 || draw.outs >= 6) && equity > 0.30;
+      if (cbetEligible && rndFloat() < (bluffFreq !== null ? bluffFreq : aggressive * 0.30) * bluffMul) {
+        return raiseDecision(Math.round(pot * 0.4), '持续下注偷池');
+      }
       return { action: ACTION.CHECK, amount: 0, reason: '控池过牌' };
     }
 
