@@ -4613,6 +4613,10 @@ while (guard++ < 400) {
       'table.js 分享标题对 sng 显示「博弈论 · SNG 淘汰赛」');
 
     // 2026-10-22 用户：9 人桌添加 8 个电脑玩家时有重名——名池 ≥9 且取名去重。
+    // 2026-12-29 review：取名统一收敛到 _assignBotNames（按座位序赋名，名字
+    // 序号 = botSeq，与 botProfiles 档案对齐）；旧 botNamesFor 按数量取名与
+    // startGame 按座位序取档案口径错位，踢人后补 bot 会出现「名字陈默、档案
+    // 林小满」。H6 前两组静态断言保留，第三条改为守 _assignBotNames 存在。
     {
       const m = tableSrc.match(/const BOT_NAMES = \[([^\]]*)\];/);
       const names = m
@@ -4621,9 +4625,10 @@ while (guard++ < 400) {
       ok(names.length >= 9,
         'BOT_NAMES 至少 9 个（9 人桌 8 个 bot 不因取模重名，实际 ' + names.length + '）');
       ok(new Set(names).size === names.length, 'BOT_NAMES 自身无重复');
-      ok(/botNamesFor\(count\)/.test(tableSrc), 'table.js 提供 botNamesFor 去重分配');
-      ok(/const botNames = this\.botNamesFor\(seats\.filter\(s => s\.isBot\)\.length\)/.test(tableSrc),
-        '踢人重命名 bot 走 botNamesFor（不再 idx%N）');
+      ok(!/botNamesFor/.test(tableSrc),
+        'table.js 已移除 botNamesFor（按数量取名与座位序档案口径错位，统一走 _assignBotNames）');
+      ok(/_assignBotNames\(seats\)\s*\{[\s\S]{0,600}?BOT_NAMES\[i % BOT_NAMES\.length\]/.test(tableSrc),
+        'table.js 提供 _assignBotNames（按座位序赋名 = botSeq，与档案一一对齐）');
     }
 
     // ---- 就绪阶段补筹：不许下一手在确认前抢先发出（否则拖到再下一手） ----
@@ -5278,6 +5283,70 @@ while (guard++ < 400) {
       '★ 镜像端 kickBot 不置 pendingKickBots（isOwner=false 直接 return，不替房主踢）');
     pageCtx.isOwner = wasOwner;
     pageCtx.remoteMode = false;
+  }
+
+  /* ---------- 行为：等待室踢/加 bot 后名字与角色档案对齐（2026-12-29 review 修复）----------
+   * 病根：旧 addBot 按「当前 bot 数」取 botLabel(count-1)、kickBot 重命名走
+   * botNamesFor(count)（按数量顺序取名），而 startGame/_computeOppCard/scheduleAI
+   * 一律按「座位升序的 bot 序号」（botSeq = 小于等于本座位的 Bot 数 - 1）取档案。
+   * 三条口径错位：踢掉低座位 bot 后再加，新 bot 名字叫「陈默」、档案却是「林小满」
+   * （style/台词/马脚全跟人设对不上）。好友房 kickBot 重命名走 botNamesFor 还会把
+   * 「好友N」改成 BOT_NAMES 名字（botNamesFor 不看 mode）。
+   * 修复：取名单一来源 _assignBotNames——按座位升序给所有 bot 赋名（名字序号 =
+   * botSeq），addBot/kickBot/fillBots/fillBotsTo 全走它；好友房仍叫「好友N」。 */
+  {
+    // AI 桌：9 人桌。chooseSeat→sitSeat 会调 fillBots 自动补 1 bot（保证可开局），
+    // 故手动 addBot 的数量 ≠ bot 总数；用 botSeq 口径统一断言而非固定个数。
+    pageCtx.onLoad({ max: '9' });
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 0 } } });
+    pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+    pageCtx.addBot();
+    pageCtx.addBot();
+    const bpCheck = require(path.join(MP, 'utils', 'bot-profiles.js'));
+    const seqOf = (seats, seat) => seats.filter(x => x.isBot && x.seat <= seat).length - 1;
+    let bots = (dataStore.waitSeats || []).filter(s => s.isBot);
+    ok(bots.length >= 3 &&
+       bots.every(b => b.name === bpCheck.profileFor(seqOf(dataStore.waitSeats, b.seat)).name),
+      '★ AI 桌加 bot 后名字 = profileFor(botSeq)（座位序档案对齐），实际 ' +
+      JSON.stringify(bots.map(b => b.name)));
+    // 踢掉最低座位 bot → 剩余 bot 应改名按新座位序重排（最低 bot 必为 botSeq=0 的林小满）
+    const lowestBot = bots.slice().sort((a, b) => a.seat - b.seat)[0];
+    pageCtx.kickBot({ currentTarget: { dataset: { seat: lowestBot.seat } } });
+    bots = (dataStore.waitSeats || []).filter(s => s.isBot);
+    const lowestAfter = bots.slice().sort((a, b) => a.seat - b.seat)[0];
+    ok(bots.length >= 1 && bots.every(b => b.name === bpCheck.profileFor(seqOf(dataStore.waitSeats, b.seat)).name) &&
+       lowestAfter.name === '林小满',
+      '★ 踢最低座位 bot 后剩余 bot 按座位序重排、最低位为 botSeq=0 的林小满（旧实现保持原名与档案错位），实际 ' +
+      JSON.stringify(bots.map(b => b.name)));
+    // 再加一个 bot 补回空位：所有 bot 名字 = 各自 botSeq 档案名（旧实现新 bot 与档案错位）
+    pageCtx.addBot();
+    bots = (dataStore.waitSeats || []).filter(s => s.isBot);
+    ok(bots.every(b => b.name === bpCheck.profileFor(seqOf(dataStore.waitSeats, b.seat)).name),
+      '★ 踢后再加：所有 bot 名字与各自座位序档案一一对齐（实际 ' +
+      JSON.stringify(bots.map(b => b.name)) + '）');
+    // 开局后运行时口径同样对齐（game.players 名字 = profileFor(botIdx)）
+    pageCtx.startGame();
+    const gAlign = pageCtx.requireGame();
+    const rtBots = gAlign.players.filter(p => !p.isHuman && pageCtx.botSeats[p.seat]);
+    ok(rtBots.every(p => {
+         const seq = gAlign.players.filter(x => pageCtx.botSeats[x.seat] && x.seat <= p.seat).length - 1;
+         return p.name === bpCheck.profileFor(seq).name;
+       }),
+      '★ 开局后 game.players 的 bot 名字 = profileFor(botIdx)（风格/台词/马脚与人设一致），实际 ' +
+      JSON.stringify(rtBots.map(p => p.name)));
+
+    // 好友房：bot 叫「好友N」且 kick 后按座位序重排（不再被 BOT_NAMES 名覆盖）
+    pageCtx.onLoad({ room: '778877', own: '1', max: '4' });
+    pageCtx.addBot();
+    pageCtx.addBot();
+    let fbots = (dataStore.waitSeats || []).filter(s => s.isBot);
+    ok(fbots.length === 2 && fbots.every(b => /^好友[12]$/.test(b.name)),
+      '★ 好友房 bot 仍叫「好友N」（' + JSON.stringify(fbots.map(b => b.name)) + '）');
+    pageCtx.kickBot({ currentTarget: { dataset: { seat: fbots.slice().sort((a, b) => a.seat - b.seat)[0].seat } } });
+    fbots = (dataStore.waitSeats || []).filter(s => s.isBot);
+    ok(fbots.length === 1 && fbots[0].name === '好友1',
+      '★ 好友房踢 bot 后剩余 bot 重排为「好友1」（旧实现不看 mode 会改成林小满），实际 ' +
+      JSON.stringify(fbots.map(b => b.name)));
   }
 
 

@@ -389,7 +389,7 @@ python -m http.server 8899        # 或任意静态服务器
 # 跑引擎自测
 node tests/test-core.js           # 预期输出「全部通过：291 项断言 ✓」
 
-# 跑全量测试（npm test，12 个脚本，2395 项断言）
+# 跑全量测试（npm test，12 个脚本，2401 项断言）
 npm test                          # 不装微信开发者工具也能全过（mock wx/Page）
 ```
 

@@ -34,12 +34,28 @@ ok(JSON.stringify(actual) === JSON.stringify(expect),
   (JSON.stringify(actual) === JSON.stringify(expect) ? '' :
     '\n        JSON 实际: ' + JSON.stringify(actual) + '\n        规则期望: ' + JSON.stringify(expect)));
 
-/* ---------- 2) 测试文件在 tests/，打包目录不得残留 test-*.js ---------- */
+/* ---------- 2) 测试文件在 tests/，打包目录不得残留 test-*.js ----------
+ * 递归扫描 miniprogram/ 全部子目录：此前只扫顶层，miniprogram/pages/... 等
+ * 子目录里误放的 test-*.js 发现不了，照样会进开发者工具包 / 上传包。 */
 const MP = path.join(__dirname, '..', 'miniprogram');
 const TESTS = path.join(__dirname, '..', 'tests');
-const onDisk = fs.readdirSync(MP).filter(n => n.startsWith('test-') && n.endsWith('.js'));
+const walkTestFiles = (dir) => {
+  let found = [];
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return found; }
+  names.forEach(n => {
+    if (n === 'node_modules' || n === 'miniprogram_npm') return;   // 不会有 test-，跳过省时
+    const full = path.join(dir, n);
+    let st;
+    try { st = fs.statSync(full); } catch (e) { return; }
+    if (st.isDirectory()) found = found.concat(walkTestFiles(full));
+    else if (n.startsWith('test-') && n.endsWith('.js')) found.push(path.relative(MP, full));
+  });
+  return found;
+};
+const onDisk = walkTestFiles(MP).sort();
 ok(onDisk.length === 0,
-  'miniprogram/ 下无 test-*.js（测试已统一挪到 tests/，残留会进开发者工具包）' +
+  'miniprogram/ 下（含子目录）无 test-*.js（测试已统一挪到 tests/，残留会进开发者工具包）' +
   (onDisk.length ? '（残留：' + onDisk.join(', ') + '）' : ''));
 const testFiles = fs.existsSync(TESTS)
   ? fs.readdirSync(TESTS).filter(n => n.startsWith('test-') && n.endsWith('.js')).sort()

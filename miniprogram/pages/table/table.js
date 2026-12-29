@@ -87,9 +87,9 @@ function emptySeat(seat, pp, inGame) {
 }
 
 /** 电脑玩家名（AI 桌的预设对手；NAMES[0] 是「我」的占位，组局时按 mySeat 覆盖）。
- *  ⚠️ 必须 ≥9 个：9 人桌最多 8 个 bot，旧池只有 5 个时 botLabel 取模会让第
- *  6~8 个电脑玩家与前面重名（2026-10-22 用户反馈）。取名字段经 botNamesFor
- *  再做一次去重兜底（池再缩小也不会重名）。 */
+ *  ⚠️ 必须 ≥9 个：9 人桌最多 8 个 bot，idx≤7<9 不触发取模兜底；池若缩小则取模
+ *  会让高位 bot 与前面重名（2026-10-22 用户反馈）。取名统一走 _assignBotNames
+ *  按座位序赋名（名字序号 = botSeq，与 botProfiles 档案对齐），不再按 bot 数量取名。 */
 const BOT_NAMES = ['林小满', '陈默', '苏晴', '赵岩', '周叙', '顾清', '沈舟', '陆离', '许安'];
 const NAMES = ['你'].concat(BOT_NAMES);
 
@@ -657,18 +657,16 @@ Page({
   fillBotsTo(targetTotal) {
     if (this.mode === 'friend') return;
     const seats = (this.data.waitSeats || []).slice();
-    // 起点编号：沿用 fillBots 的「按当前已入 bot 个数连续编号」口径
-    let botNo = seats.filter(s => s.isBot).length;
     let guard = 0;   // 防死循环：单局 maxSeats ≤ 9，兜底 20 次退出即可
     while (seats.filter(s => s.occupied).length < targetTotal && guard++ < 20) {
       const empty = seats.find(s => !s.occupied);
       if (!empty) break;
       empty.occupied = true;
       empty.isBot = true;
-      empty.name = this.botLabel(botNo);
       empty.stack = this.mode === 'sng' ? SNG_START_STACK : DEFAULT_BUY_IN;
-      botNo++;
     }
+    // 名字按座位序统一分配（idx = 座位升序的 bot 序号 → botProfiles 档案对齐）
+    this._assignBotNames(seats);
     this.setData({
       waitSeats: seats,
       seats: this.buildWaitSeats(seats),
@@ -959,16 +957,15 @@ Page({
   fillBots() {
     if (this.mode === 'friend') return;
     const seats = (this.data.waitSeats || []).slice();
-    let botNo = seats.filter(s => s.isBot).length;
     while (seats.filter(s => s.occupied).length < 2) {
       const empty = seats.find(s => !s.occupied);
       if (!empty) break;   // 座位数为 1 的极端情况：无法补位
       empty.occupied = true;
       empty.isBot = true;
-      empty.name = this.botLabel(botNo);
       empty.stack = this.mode === 'sng' ? SNG_START_STACK : DEFAULT_BUY_IN;
-      botNo++;
     }
+    // 名字按座位序统一分配（idx = 座位升序的 bot 序号 → botProfiles 档案对齐）
+    this._assignBotNames(seats);
     this.setData({
       waitSeats: seats,
       seats: this.buildWaitSeats(seats),
@@ -1619,11 +1616,14 @@ Page({
       const seat = this.pendingBotSeat;
       this.pendingBotSeat = null;
       if (!game.seatOf(seat)) {
-        const botNo = game.players.filter(x => !x.isHuman).length;
+        // 进行中补 bot：按座位升序的 bot 序号取名 + 取档案（与等待室 _assignBotNames /
+        // startGame 的 botSeq 同口径）。旧实现按「当前非人类数」取名+取档，踢人
+        // 后补回会与角色档案错位（名字陈默、档案林小满）。
+        const botIdx = Math.max(0, game.players.filter(x => !x.isHuman && x.seat <= seat).length);
         game.players.push({
-          id: 'bot' + seat + '-' + Date.now(), name: this.botLabel(botNo), seat,
+          id: 'bot' + seat + '-' + Date.now(), name: this.botLabel(botIdx), seat,
           stack: this.mode === 'sng' ? SNG_START_STACK : DEFAULT_BUY_IN, isHuman: false,
-          style: botProfiles.styleFor(botNo, (this.mode === 'ai' || this.mode === 'sng') ? this.level : 'advanced'),
+          style: botProfiles.styleFor(botIdx, (this.mode === 'ai' || this.mode === 'sng') ? this.level : 'advanced'),
           hole: [], folded: false, allIn: false,
           bet: 0, committed: 0, actedBet: null, canRaise: true, sittingOut: false,
           hands: 0, net: 0
@@ -2515,11 +2515,12 @@ Page({
     }
     const empty = seats.find(s => !s.occupied);
     if (!empty) { wx.showToast({ title: '房间已满', icon: 'none' }); return; }
-    const botNo = seats.filter(s => s.isBot).length + 1;
     empty.occupied = true;
     empty.isBot = true;
-    // 好友房沿用「好友N」（等真人来了换号的占位叫法）；AI 桌用预设对手名
-    empty.name = this.botLabel(botNo - 1);
+    // 好友房沿用「好友N」（等真人来了换号的占位叫法）；AI 桌用预设对手名。
+    // 名字按座位序统一分配，与 startGame/_computeOppCard 的 botSeq 口径对齐
+    // （旧实现按「当前 bot 数」取 botLabel(count-1)，踢人后再加会与档案错位）。
+    this._assignBotNames(seats);
     // ⚠️ SNG 淘汰赛全员同起点（buyInOf → 2000）：空位初始 stack=0，若这里
     // 回落 DEFAULT_BUY_IN(1000) 就会出现「我 2000、电脑 1000」的不公平开局
     // （与 sitSeat/fillBots/fillBotsTo 的 buyInOf 口径对齐）。
@@ -2561,10 +2562,10 @@ Page({
     t.occupied = false;
     t.isBot = false;
     t.name = '';
-    // 重命名现有 bot：必须**去重**（9 人桌 8 个 bot，旧实现 idx%5 会重名）。
-    const botNames = this.botNamesFor(seats.filter(s => s.isBot).length);
-    let n = 0;
-    seats.forEach(s => { if (s.isBot) s.name = botNames[n++]; });
+    // 剩余 bot 按座位序重新分配名字（idx = 座位升序的 bot 序号 → botProfiles 档案
+    // 对齐）。踢低座位后再加新 bot 也不会再与角色档案错位（旧实现按数量取名 +
+    // startGame 按座位序取档案，三条口径错位）。
+    this._assignBotNames(seats);
     const occupiedCount = seats.filter(s => s.occupied).length;
     this.setData({
       waitSeats: seats,
@@ -2574,27 +2575,25 @@ Page({
     this.publishWait();
   },
 
-  /** 电脑玩家的名字：AI 桌用预设对手名，好友房叫「好友N」 */
+  /** 电脑玩家的名字：AI 桌用预设对手名 BOT_NAMES，好友房叫「好友N」。
+   *  仅用于进行中补 bot（applyPendingSeats ③）——等待室统一走 _assignBotNames。
+   *  ⚠️ idx 是「座位升序的 bot 序号」而非「bot 总数」，与档案对齐。 */
   botLabel(idx) {
     return this.mode === 'friend' ? ('好友' + (idx + 1)) : BOT_NAMES[idx % BOT_NAMES.length];
   },
 
-  /** 给一批 bot 分配**互不重名**的名字（2026-10-22 用户：9 人桌 8 个电脑玩家重名）。
-   *  按序号取池内名字；已用过则追加 2/3… 兜底（即使未来 BOT_NAMES 又被缩到
-   *  比 bot 数少，也不会出现同名）。返回数组，长度 = count。 */
-  botNamesFor(count) {
-    const n = Math.max(0, Number(count) || 0);
-    const used = {};
-    const out = [];
-    for (let i = 0; i < n; i++) {
-      const base = BOT_NAMES[i % BOT_NAMES.length];
-      let name = base;
-      let k = 2;
-      while (used[name]) { name = base + k; k++; }
-      used[name] = true;
-      out.push(name);
-    }
-    return out;
+  /** 给等待室所有 bot 按座位升序重新分配名字（单一来源，替代各路径自取名）。
+   *  名字序号 = 座位升序的 bot 序号（idx），与 startGame 的 botSeq、_computeOppCard
+   *  /scheduleAI 的 botIdx 完全同口径——踢人 / 加人后名字始终与 botProfiles 档案
+   *  对齐，不再出现「名字陈默、档案林小满」的错位（旧 addBot/kickBot 按数量取名、
+   *  startGame 按座位序取档案，三条口径错位）。
+   *  好友房 bot 叫「好友1/好友2…」（按座位序），与既有命名一致；好友房 bot
+   *  本就不走 botProfiles 档案，名字仅是占位。 */
+  _assignBotNames(seats) {
+    const bots = (seats || []).filter(s => s.isBot).slice().sort((a, b) => a.seat - b.seat);
+    bots.forEach((b, i) => {
+      b.name = this.mode === 'friend' ? ('好友' + (i + 1)) : BOT_NAMES[i % BOT_NAMES.length];
+    });
   },
 
   /** 复制房间号 */
@@ -2716,7 +2715,8 @@ Page({
         // 真人 style 维持轻随机（仅 AI 桌「我」的教练提示不读 style，无影响）。
         let style;
         if (s.isBot) {
-          // 按已入座 Bot 的序号绑定角色（同 botLabel 的计数口径：小于等于本座位的 Bot 数 - 1）
+          // 按已入座 Bot 的座位升序绑定角色：botSeq = 座位序号（小于等于本座位的 Bot 数 - 1）。
+          // 与 _assignBotNames 的取名口径完全一致——名字序号 = 档案序号，对齐。
           const botSeq = Math.max(0, (this.data.waitSeats || []).filter(x => x.isBot && x.seat <= s.seat).length - 1);
           style = botProfiles.styleFor(botSeq, (this.mode === 'ai' || this.mode === 'sng') ? this.level : 'advanced');
         } else {
@@ -4643,9 +4643,9 @@ Page({
     if (!game) return null;
     const p = game.seatOf(seat);
     if (!p) return null;
-    // 判机器人序号（同 scheduleAI 口径：小于等于本座位的 Bot 数 - 1）
-    // SNG 同样有角色档案（bot 由 botLabel 命名、style 走所选 level）——与 AI 桌一致；
-    // 好友房 bot 不走 profile（镜像端无机器人控制权，保持原样）。
+    // 判机器人序号（按座位升序的 bot 序号：小于等于本座位的 Bot 数 - 1）
+    // SNG 同样有角色档案（style 走所选 level）——与 AI 桌一致；好友房 bot 不走
+    // profile（镜像端无机器人控制权，保持原样）。名字序号 = 档案序号（_assignBotNames）。
     const isAiBot = (this.mode === 'ai' || this.mode === 'sng') && this.botSeats[seat];
     let botIdx = -1;
     if (isAiBot) {
