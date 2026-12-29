@@ -551,6 +551,11 @@ Page({
     this._humanVpipHands = 0;
     this._humanVpipCount = 0;
     this._humanActedThisHand = false;
+    // 阶段四：翻后面对下注动作滚动计数（fold/call/raise-allin），折算翻后弃牌率反制诈唬。
+    // 与翻前 VPIP 同口径：仅 mode==='ai' 统计，纯实例字段不进 setData/指纹。
+    this._humanPostFold = 0;
+    this._humanPostCall = 0;
+    this._humanPostRaise = 0;
     this.chatSeq = this.chatSeq || 0;
     // #14 批二：动作文案渲染态（座位 → { text, cls }）。三端统一存储——
     // AI 端 scheduleAI 写、房主端 applyFriendAction 写（看好友）、镜像端
@@ -5488,6 +5493,8 @@ Page({
     if (this.data.allinConfirm) { this.setData({ allinConfirm: false }); this.clearAllinTimer(); }
     // 批⑨：act 前 street 快照——game.act() 可能触发街推进，翻前计数必须取推进前的 street
     const streetBefore = game.street;
+    const legalBefore = game.legalActions(this.mySeat);
+    const toCallBefore = legalBefore ? legalBefore.toCall : 0;
     const res = game.act(this.mySeat, action, amount);
     if (!res.ok) {
       wx.showToast({ title: res.error, icon: 'none' });
@@ -5499,6 +5506,12 @@ Page({
     if (this.mode === 'ai' && streetBefore === P.STREET.PREFLOP) {
       if (action === 'call' || action === 'raise' || action === 'allin') this._humanVpipCount++;
       this._humanActedThisHand = true;
+    }
+    // 阶段四：翻后面对下注动作计数（toCallBefore>0）。check/过牌发生在 toCall=0，不计入分母。
+    if (this.mode === 'ai' && streetBefore !== P.STREET.PREFLOP && toCallBefore > 0) {
+      if (action === 'fold') this._humanPostFold++;
+      else if (action === 'call') this._humanPostCall++;
+      else if (action === 'raise' || action === 'allin') this._humanPostRaise++;
     }
     myActText = text;
     myActCls = cls;
@@ -6015,11 +6028,15 @@ Page({
         // 引擎 aiDecide 读 ctx.style.tight，此处调的就是它读到的值，签名不变。
         let aiStyle = p.style;
         let opponentTendency = null;
+        let opponentFoldFreq = null;
         if (this.mode === 'ai' && this.level === 'expert' && this._humanVpipHands >= 3) {
           const humanVpip = this._humanVpipCount / this._humanVpipHands;
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
           // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。
           opponentTendency = humanVpip;
+          // 阶段四：翻后弃牌率（样本≥3）作为诈唬反制信号——易弃牌的对手多诈唬。
+          const postTotal = this._humanPostFold + this._humanPostCall + this._humanPostRaise;
+          if (postTotal >= 3) opponentFoldFreq = this._humanPostFold / postTotal;
         }
         const d = P.aiDecide({
           hole: p.hole,
@@ -6041,6 +6058,8 @@ Page({
           facedRaise: game.board.length === 0 && game.currentBet > game.bb,
           // 对手范围倾向（0 紧 ~1 松），非 expert 或样本不足时为 null，引擎不调整
           opponentTendency,
+          // 阶段四：翻后弃牌率（0~1），样本不足为 null；越高越易被推走，诈唬越划算
+          opponentFoldFreq,
           // 翻后蒙特卡洛的 rng 种子必须可复现（玩家审视 2026-10-17）：aiDecide 内部
           // 翻后 quickEquity 用本 rng 发牌，种子含 handNo+seat+第 n 次决策 → 同局
           // 回放时 AI 分叉路径逐位还原。翻后每次决策递增 aiStep，避免同手同座位

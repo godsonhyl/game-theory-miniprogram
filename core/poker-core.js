@@ -905,6 +905,13 @@
       if (oppTendency < 0.35) { oppBluffMul = 1.10; oppCallAdj = +0.01; }
       else if (oppTendency > 0.65) { oppBluffMul = 0.80; oppCallAdj = -0.02; }
     }
+    // 阶段四：翻后弃牌率（0~1，null 不调整）。弃牌率高于 0.5 基线 → 对手易被推走，
+    // 诈唬加码；低于基线 → 诈唬收敛。与翻前倾向乘子叠加，互不覆盖。
+    const oppFoldFreq = (ctx.opponentFoldFreq === undefined || ctx.opponentFoldFreq === null)
+      ? null : Math.max(0, Math.min(1, ctx.opponentFoldFreq));
+    if (oppFoldFreq !== null) {
+      oppBluffMul *= 0.8 + oppFoldFreq * 0.4;
+    }
 
     if (toCall === 0) {
       if (valueTier > 0 || (draw.outs >= 8 && equity > 0.42)) {

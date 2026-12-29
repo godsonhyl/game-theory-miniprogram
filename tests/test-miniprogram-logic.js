@@ -5000,6 +5000,9 @@ while (guard++ < 400) {
     ok(/_humanVpipHands\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanVpipHands=0');
     ok(/_humanVpipCount\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanVpipCount=0');
     ok(/_humanActedThisHand\s*=\s*false/.test(tableSrc), 'table.js onLoad 初始化 _humanActedThisHand=false');
+    ok(/_humanPostFold\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanPostFold=0');
+    ok(/_humanPostCall\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanPostCall=0');
+    ok(/_humanPostRaise\s*=\s*0/.test(tableSrc), 'table.js onLoad 初始化 _humanPostRaise=0');
 
     // ---- _adjustTightByVpip 方法 ----
     ok(/_adjustTightByVpip\s*\(/.test(tableSrc), 'table.js 定义 _adjustTightByVpip 方法');
@@ -5030,6 +5033,10 @@ while (guard++ < 400) {
       'table.js 翻前自愿入池计 call/raise/allin（blind/check 不计）');
     ok(/_humanActedThisHand\s*=\s*true/.test(tableSrc),
       'table.js 翻前任意动作设 _humanActedThisHand=true（startHand 边界累加用）');
+    // 阶段四：翻后面对下注动作计数
+    ok(/_humanPostFold\+\+/.test(tableSrc), 'doAct 翻后面对下注弃牌计数 _humanPostFold++');
+    ok(/_humanPostCall\+\+/.test(tableSrc), 'doAct 翻后跟注计数 _humanPostCall++');
+    ok(/_humanPostRaise\+\+/.test(tableSrc), 'doAct 翻后加注计数 _humanPostRaise++');
 
     // ---- startHand 边界累加 ----
     ok(/_humanVpipHands\+\+/.test(tableSrc),
@@ -5048,6 +5055,11 @@ while (guard++ < 400) {
       'expert 反制分支传入人类 VPIP 作为对手倾向');
     ok(/opponentTendency,/.test(tableSrc),
       'aiDecide ctx 透传 opponentTendency');
+    // 阶段四：翻后弃牌率反制
+    ok(/let opponentFoldFreq = null/.test(tableSrc), 'scheduleAI 翻后弃牌率默认 null');
+    ok(/opponentFoldFreq = this\._humanPostFold \/ postTotal/.test(tableSrc),
+      '样本≥3 折算翻后弃牌率 _humanPostFold/postTotal');
+    ok(/opponentFoldFreq,/.test(tableSrc), 'aiDecide ctx 透传 opponentFoldFreq');
 
     // ---- B1 位置因子行动序位（玩家审视 2026-10-17）----
     // 静态守卫：旧口径（seat 序差直接映射）必须退役，新口径走 rank/lateness 归一。

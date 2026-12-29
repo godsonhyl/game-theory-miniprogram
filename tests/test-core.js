@@ -1334,6 +1334,19 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
     if (P.aiDecide(tendCtx(0.9, i)).action === 'raise') looseR++;
   }
   ok(tightR >= looseR, '紧对手诈唬加注率 ≥ 松对手（' + tightR + ' vs ' + looseR + '）');
+
+  // —— 阶段四：翻后弃牌率越高，诈唬加注越多；null 不调整 ——
+  const foldCtx = (ff, i) => ({
+    hole: drawHole, board: drawBoard, pot: 200, toCall: 80, stack: 800, currentBet: 80,
+    numActive: 2, positionFactor: 0.5, style: bluffStyle, minRaiseTo: 160, maxRaiseTo: 880, canRaise: true,
+    bb: 20, opponentTendency: 0.5, opponentFoldFreq: ff, rng: P.createRng('fold-' + ff + '-' + i)
+  });
+  let foldHi = 0, foldLo = 0;
+  for (let i = 0; i < 150; i++) {
+    if (P.aiDecide(foldCtx(0.9, i)).action === 'raise') foldHi++;
+    if (P.aiDecide(foldCtx(0.1, i)).action === 'raise') foldLo++;
+  }
+  ok(foldHi >= foldLo, '高翻后弃牌率诈唬加注 ≥ 低弃牌率（' + foldHi + ' vs ' + foldLo + '）');
 }
 
 /* ⑧ 听牌术语正确性（新手可玩性 review 2026-10-19）。
