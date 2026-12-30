@@ -55,7 +55,7 @@ function classifyHole(hole) {
   }
   // AQ：同花强，非同花仍可
   if (hi === 12 && lo === 10) {
-    return { label: suited ? 'AQ 同花' : 'AQ 高张', tag: suited ? 'strong' : 'strong', tier: 2 };
+    return { label: suited ? 'AQ 同花' : 'AQ 高张', tag: 'strong', tier: 2 };
   }
   // AJ
   if (hi === 12 && lo === 9) {
@@ -100,7 +100,7 @@ function classifyHole(hole) {
   if (hi === 12) {
     return { label: 'A 高张', tag: 'marginal', tier: 4 };
   }
-  if (hi === 11 && lo >= 4) {           // K + 8 以上（K9o+）才值得提一句
+  if (hi === 11 && lo >= 4) {           // K 配 6 点及以上踢脚（rank lo>=4，K6o+）单列「K 高张」；踢脚更小归垃圾牌
     return { label: 'K 高张', tag: 'trash', tier: 5 };
   }
   // 其余：垃圾牌

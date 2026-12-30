@@ -33,7 +33,6 @@
 const VPipMin = 10;
 /** AGG 弱/凶分界：低于此为被动（弱），不低于为主动（凶）。边界归凶。 */
 const AGG_PASSIVE = 1.0;
-const AGG_AGGRESSIVE = 1.0;
 /** VPIP 紧/松分界：28% 是 6 人桌常见分界，固定阈值避免「假精确」。 */
 const VPIP_LOOSE = 0.28;
 /** 位置标签（6 人桌，按相对 btn 顺时针偏移取）。2 人桌仅 BTN/BB。 */
@@ -204,4 +203,4 @@ function analyzeOpponent(events, oppSeat) {
   return { vpip: !!vpip, vpipText, postAgg, postCall, aggText, sample: 1 };
 }
 
-module.exports = { analyze, analyzeOpponent, VPipMin, AGG_PASSIVE, AGG_AGGRESSIVE };
+module.exports = { analyze, analyzeOpponent, VPipMin, AGG_PASSIVE };

@@ -16,6 +16,9 @@ const puzzles = require('../../utils/puzzles');
 const highlightStore = require('../../utils/highlight-store');
 
 const EQUITY_ITERS = 1200;   // 胜率蒙特卡洛迭代数（教学场景，1200 够稳且快）
+// 固定种子：同一局面重复打开（重进/切题回来）胜率一致，消除蒙特卡洛 RNG 抖动；
+// 教学题不要求对抗不可预测性，可复现比随机更重要。版本号随口径调整推进。
+const EQUITY_SEED = 'puzzle-equity-v1';
 
 /** 动作中文名映射（揭示区展示用） */
 const ACTION_CN = {
@@ -47,7 +50,7 @@ Page({
         setTimeout(() => wx.navigateBack(), 800);
         return;
       }
-      const p = puzzles.fromHighlight(rec, P.quickEquity, P.createRng());
+      const p = puzzles.fromHighlight(rec, P.quickEquity, P.createRng(EQUITY_SEED));
       if (!p) {
         wx.showToast({ title: '无法构造题目', icon: 'none' });
         setTimeout(() => wx.navigateBack(), 800);
@@ -76,7 +79,7 @@ Page({
     // 算胜率与赔率（onLoad 即算好，揭示时直接显示；胜率固定不随 RNG 抖动）
     const opponents = Math.max(1, (p.setup.opponents || p.setup.numActive || 2) - 1);
     const eq = P.quickEquity(p.setup.myHole, p.setup.board, opponents,
-      EQUITY_ITERS, P.createRng());
+      EQUITY_ITERS, P.createRng(EQUITY_SEED));
     const toCall = p.setup.toCall || 0;
     const potOdds = toCall > 0 ? toCall / (p.setup.pot + toCall) : 0;
     this.setData({

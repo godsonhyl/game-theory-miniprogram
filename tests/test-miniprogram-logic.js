@@ -2250,7 +2250,7 @@ while (guard++ < 400) {
       'A5o → 「A 高张」而非垃圾牌（旧实现与 72o 显示相同），实际 ' + (a5o && a5o.label));
     const k9o = advisor.classifyHole([cid(11, 0), cid(7, 3)]);    // K9o
     ok(k9o && k9o.label === 'K 高张',
-      'K9o → 「K 高张」（K + 8 以上才值得提一句），实际 ' + (k9o && k9o.label));
+      'K9o → 「K 高张」（K 配 6 点及以上踢脚，lo>=4），实际 ' + (k9o && k9o.label));
     const k5o = advisor.classifyHole([cid(11, 2), cid(3, 1)]);    // K5o
     ok(k5o && k5o.label === '垃圾牌',
       'K5o → 仍是垃圾牌（K 配太小踢脚没有价值），实际 ' + (k5o && k5o.label));
