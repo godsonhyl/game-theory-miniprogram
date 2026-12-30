@@ -302,7 +302,7 @@ CREATE TABLE `record` (
 
 ## 6. 引擎已验证的能力
 
-`tests/test-core.js` 现 **291 项断言全部通过**（初版 128 项，2026-10-15 评审后增至 182，后续扩展至 291），覆盖：
+`tests/test-core.js` 现 **372 项断言全部通过**（初版 128 项，2026-10-15 评审后增至 182，后续扩展至 372），覆盖：
 
 | 能力 | 测试点 | 关键回归 |
 |---|---|---|
@@ -387,9 +387,9 @@ python -m http.server 8899        # 或任意静态服务器
 # 浏览器打开 http://127.0.0.1:8899/prototype/index.html
 
 # 跑引擎自测
-node tests/test-core.js           # 预期输出「全部通过：291 项断言 ✓」
+node tests/test-core.js           # 预期输出「全部通过：372 项断言 ✓」
 
-# 跑全量测试（npm test，12 个脚本，2401 项断言）
+# 跑全量测试（npm test，12 个脚本，2547 项断言）
 npm test                          # 不装微信开发者工具也能全过（mock wx/Page）
 ```
 

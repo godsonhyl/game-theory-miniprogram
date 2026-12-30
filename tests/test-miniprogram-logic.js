@@ -5025,10 +5025,23 @@ while (guard++ < 400) {
     }
 
     // ---- expert 门控 ----
-    ok(/mode\s*===\s*['"]ai['"]\s*&&\s*this\.level\s*===\s*['"]expert['"]/.test(tableSrc),
-      "table.js AI 读人反制 expert 门控（mode==='ai' && level==='expert'）");
+    // P1（2026-12-30）：门控从 mode==='ai' 放宽到 ai||sng（SNG 高手场同享读人反制）。
+    ok(/\(\s*this\.mode\s*===\s*['"]ai['"]\s*\|\|\s*this\.mode\s*===\s*['"]sng['"]\s*\)\s*&&\s*this\.level\s*===\s*['"]expert['"]/.test(tableSrc),
+      "table.js AI 读人反制 expert 门控（(mode==='ai' || mode==='sng') && level==='expert'）");
     ok(/_humanVpipHands\s*>=\s*3/.test(tableSrc),
       'table.js 最小 3 手后注入（_humanVpipHands>=3，防小样本噪音）');
+    // P1：doAct 翻前/翻后计数与 startHand 边界累加同样含 sng（否则 SNG 反制读不到样本）
+    ok(/\(\s*this\.mode\s*===\s*['"]ai['"]\s*\|\|\s*this\.mode\s*===\s*['"]sng['"]\s*\)\s*&&\s*streetBefore\s*===\s*P\.STREET\.PREFLOP/.test(tableSrc),
+      'table.js doAct 翻前 VPIP 计数门控含 sng');
+    ok(/\(\s*this\.mode\s*===\s*['"]ai['"]\s*\|\|\s*this\.mode\s*===\s*['"]sng['"]\s*\)\s*&&\s*streetBefore\s*!==\s*P\.STREET\.PREFLOP/.test(tableSrc),
+      'table.js doAct 翻后面对下注计数门控含 sng');
+    ok(/\(\s*this\.mode\s*===\s*['"]ai['"]\s*\|\|\s*this\.mode\s*===\s*['"]sng['"]\s*\)\s*&&\s*this\._humanActedThisHand/.test(tableSrc),
+      'table.js startHand 边界 _humanVpipHands++ 门控含 sng');
+    // P2：对手卡风格条吃 p.style（与 HUD 徽章 styleTagOf(p.style) 同源，不吃基础档案）
+    ok(/_buildStyleBars\(p\.style \|\| profile\.style\)/.test(tableSrc),
+      'table.js _computeOppCard 风格条用实际决策 style（p.style），非基础档案');
+    ok(tableSrc.indexOf('_buildStyleBars(profile.style)') === -1,
+      'table.js _computeOppCard 不再用基础档案 profile.style 构建风格条');
 
     // ---- doAct 翻前计数 ----
     ok(/streetBefore\s*=\s*game\.street/.test(tableSrc),
@@ -5791,6 +5804,76 @@ while (guard++ < 400) {
       ok(pageCtx._postByTexture.dry.call === 1 && pageCtx._postByTexture.wet.call === 0,
         '★ 同一动作并行计入纹理桶 dry（flop 2♠7♠K♣ dry），wet 桶为空，实际 ' +
         JSON.stringify(pageCtx._postByTexture));
+    }
+    pageCtx.scheduleAI = prevScheduleAI;
+    pageCtx.startTimer = prevStartTimer;
+    pageCtx.onEnterBackground();
+  }
+
+  /* ---------- 行为：P1 SNG 读人统计 + P2 对手卡风格条吃实际 style（2026-12-30） ---------- */
+  {
+    const prevScheduleAI = pageCtx.scheduleAI;
+    const prevStartTimer = pageCtx.startTimer;
+    pageCtx.scheduleAI = () => {};
+    pageCtx.startTimer = () => {};
+    pageCtx.onLoad({ mode: 'sng', level: 'expert' });
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 0 } } });
+    pageCtx.addBot();
+    pageCtx.addBot();
+    pageCtx.startGame();
+    const gP1 = pageCtx.requireGame();
+    const meP1 = gP1 && gP1.seatOf(pageCtx.mySeat);
+    const oppP1 = gP1 && gP1.players.filter(p => p.seat !== pageCtx.mySeat)[0];
+    ok(!!gP1 && !!meP1 && !!oppP1 && pageCtx.mode === 'sng',
+      '前置：SNG 高手场已开局，拿到我与对手');
+    if (gP1 && meP1 && oppP1) {
+      // P1a：SNG 翻前自愿入池计数（mode sng 不再被门控隔离）
+      gP1.players.forEach(p => { p.folded = false; p.allIn = false; p.sittingOut = false; });
+      gP1.board.length = 0;
+      gP1.street = P.STREET.PREFLOP;
+      gP1.result = null;
+      gP1.currentBet = 20; gP1.minRaise = 20;
+      gP1.actionSeat = pageCtx.mySeat;
+      meP1.bet = 0; meP1.actedBet = null; meP1.stack = 2000; meP1.canRaise = true;
+      oppP1.bet = 20; oppP1.actedBet = 20; oppP1.stack = 2000; oppP1.canRaise = true;
+      pageCtx._humanVpipCount = 0; pageCtx._humanVpipHands = 0; pageCtx._humanActedThisHand = false;
+      pageCtx._postByTexture = { dry: { fold: 0, call: 0, raise: 0 }, wet: { fold: 0, call: 0, raise: 0 } };
+      pageCtx._postByStreet = {
+        flop: { fold: 0, call: 0, raise: 0 },
+        turn: { fold: 0, call: 0, raise: 0 },
+        river: { fold: 0, call: 0, raise: 0 }
+      };
+      cfg.doAct.call(pageCtx, 'call', 0, '跟注', 'act-sng-pf');
+      ok(pageCtx._humanVpipCount === 1 && pageCtx._humanActedThisHand === true,
+        '★ P1：SNG 翻前跟注计入 VPIP（_humanVpipCount=1，旧门控 mode===\'ai\' 会漏计）');
+
+      // P1b：SNG 翻后面对下注计数（街桶 + 纹理桶并行）
+      gP1.board.length = 0;
+      [P.cardId(0, 0), P.cardId(5, 0), P.cardId(11, 1)].forEach(c => gP1.board.push(c));
+      gP1.street = P.STREET.FLOP;
+      gP1.deck = [P.cardId(3, 0)];
+      gP1.currentBet = 40; gP1.minRaise = 40;
+      gP1.actionSeat = pageCtx.mySeat;
+      meP1.bet = 0; meP1.actedBet = null; meP1.stack = 2000; meP1.canRaise = true; meP1.folded = false;
+      oppP1.bet = 40; oppP1.actedBet = 40; oppP1.stack = 2000; oppP1.canRaise = true; oppP1.folded = false;
+      cfg.doAct.call(pageCtx, 'call', 0, '跟注', 'act-sng-post');
+      ok(pageCtx._postByStreet.flop.call === 1 && pageCtx._postByTexture.dry.call === 1,
+        '★ P1：SNG 翻后跟注计入街桶 flop + 纹理桶 dry（旧门控会漏计），实际 ' +
+        JSON.stringify(pageCtx._postByStreet) + ' / ' + JSON.stringify(pageCtx._postByTexture));
+
+      // P2：对手卡风格条吃 p.style（expert 缩放后）而非基础档案 profile.style
+      const bpMod = require(path.join(MP, 'utils', 'bot-profiles.js'));
+      const botPlayer = gP1.players.filter(p => !p.isHuman && pageCtx.botSeats[p.seat])[0];
+      ok(!!botPlayer, '前置：SNG 开局含 bot 座位（P2）');
+      if (botPlayer) {
+        const card = pageCtx._computeOppCard(botPlayer.seat);
+        const pAggroPct = Math.round(botPlayer.style.aggro * 100);
+        const basePct = Math.round(bpMod.profileFor(0).style.aggro * 100);
+        ok(!!card && card.styleBars.length === 5 && card.styleBars[0].pct === pAggroPct &&
+           pAggroPct !== basePct,
+          '★ P2：对手卡风格条=实际决策 style p.style（expert 缩放 aggro=' + pAggroPct +
+          '%，基础档案 ' + basePct + '%），实际 ' + (card && card.styleBars[0] && card.styleBars[0].pct));
+      }
     }
     pageCtx.scheduleAI = prevScheduleAI;
     pageCtx.startTimer = prevStartTimer;

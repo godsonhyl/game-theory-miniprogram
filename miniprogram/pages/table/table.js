@@ -544,7 +544,7 @@ Page({
     this.sngPlacement = {};
     this.sngEliminationOrder = [];
     this.sngNextPlace = null;
-    // 批⑨：AI 读人反制的滚动 VPIP 状态（仅 mode==='ai' && level==='expert' 用）。
+    // 批⑨：AI 读人反制的滚动 VPIP 状态（仅 mode==='ai'||'sng' && level==='expert' 反制用）。
     // _humanVpipHands=已统计手数、_humanVpipCount=自愿入池手数、
     // _humanActedThisHand=本手人类是否行动过（startHand 边界累加用）。
     // 不进 setData/三道指纹（纯实例字段，仅 scheduleAI 注入 tight 时读）。
@@ -553,7 +553,7 @@ Page({
     this._humanActedThisHand = false;
     // 阶段四/五：翻后面对下注动作滚动计数（fold/call/raise-allin），折算弃牌率/侵略性。
     // 阶段六：按牌面纹理 dry/wet 分桶——干燥面与湿润面的动作倾向分别归纳，决策时
-    // 按当前牌面纹理取对应桶。与翻前 VPIP 同口径：仅 mode==='ai' 统计，纯实例字段。
+    // 按当前牌面纹理取对应桶。与翻前 VPIP 同口径：仅 mode==='ai'||'sng' 统计，纯实例字段。
     this._postByTexture = {
       dry: { fold: 0, call: 0, raise: 0 },
       wet: { fold: 0, call: 0, raise: 0 }
@@ -3524,7 +3524,9 @@ Page({
     // 仅 expert：**决策层的** _adjustTightByVpip 仍要求 level==='expert' 与 ≥3 手样本
     // （见 scheduleAI 处守卫），避免新手被自家 1~2 手噪音引导的错反制。
     // SNG 终局 r.ok=false 分支已在上方 return，不计数。
-    if (this.mode === 'ai' && this._humanActedThisHand) {
+    // P1（2026-12-30）：SNG 高手场同样有读人反制（level==='expert' 时 scheduleAI 消费
+    // 这些计数），统计口径与 AI 桌一致——门控从 mode==='ai' 放宽到 ai||sng。
+    if ((this.mode === 'ai' || this.mode === 'sng') && this._humanActedThisHand) {
       this._humanVpipHands++;
       this._humanActedThisHand = false;
     }
@@ -3625,7 +3627,7 @@ Page({
 
   /**
    * 批⑨：根据人类滚动 VPIP 调整 AI 风格 tight 值（零引擎改动，纯包装层）。
-   * 引擎 aiDecide 翻前用 style.tight（threshold=26-tight*10），此处构造调整后的 style 副本传入。
+   * 引擎 aiDecide 翻前用 style.tight（现口径 threshold = 13 + tight*10，tight 越大门槛越高），此处构造调整后的 style 副本传入。
    * 基准 0.28 与 style-analyzer VPIP_LOOSE 一致；delta=(humanVpip-0.28)*0.5。
    * 人类 VPIP 高（松）→ delta 正 → bot 收紧（不陪松玩家）；人类 VPIP 低（紧）→ delta 负 → bot 放松（多偷池）。
    * 纯算术，不调用概率路径（rnd()/rng.float()），不修改 baseStyle 原对象（Object.assign 副本）。 */
@@ -4684,8 +4686,11 @@ Page({
       botIdx = Math.max(0, game.players.filter(x => this.botSeats[x.seat] && x.seat <= seat).length - 1);
     }
     const profile = botIdx >= 0 ? botProfiles.profileFor(botIdx) : null;
-    // 打法风格条：6 字段 → 百分比（纯 CSS width 静态赋值，无 transition/keyframes）
-    const styleBars = profile ? this._buildStyleBars(profile.style) : [];
+    // 打法风格条：6 字段 → 百分比（纯 CSS width 静态赋值，无 transition/keyframes）。
+    // P2（2026-12-30）：用 p.style（startGame/applyPendingSeats 按所选难度档 styleFor
+    // 缩放后的实际决策 style），与 HUD 徽章 styleTagOf(p.style) 同源；旧实现用
+    // profile.style（基础档案值），expert 场风格条与桌面徽章不一致。
+    const styleBars = profile ? this._buildStyleBars(p.style || profile.style) : [];
     const tellHints = profile ? botProfiles.tellHints(profile) : [];
     // 本局统计：切本手 events
     const oppStats = this._computeOppStats(seat);
@@ -5527,15 +5532,17 @@ Page({
     }
     // 批⑨：AI 读人反制——翻前自愿入池计数。P1-7（2026-10-17）放宽守卫到所有 AI 局
     // （HUD 徽章需统计 VPIP —— 与反制决策同口径同分母）。ai_rookie/advanced 仅统计不反制。
+    // P1（2026-12-30）：SNG 高手场同样消费读人统计（scheduleAI expert 门控含 sng），
+    // 计数门控扩到 ai||sng（好友房仍隔离）。
     // 口径同 style-analyzer：blind/check 不计，call/raise/allin 计入自愿入池。
-    if (this.mode === 'ai' && streetBefore === P.STREET.PREFLOP) {
+    if ((this.mode === 'ai' || this.mode === 'sng') && streetBefore === P.STREET.PREFLOP) {
       if (action === 'call' || action === 'raise' || action === 'allin') this._humanVpipCount++;
       this._humanActedThisHand = true;
     }
     // 阶段四/五/六/九：翻后面对下注动作计数（toCallBefore>0），按纹理 dry/wet 与街道
     // flop/turn/river 双桶并行记录。check/过牌发生在 toCall=0，不计入分母。纹理取 act 前
     // 的 texBefore（见上）；街道取 act 前快照 streetBefore，同为 act 前口径。
-    if (this.mode === 'ai' && streetBefore !== P.STREET.PREFLOP && toCallBefore > 0) {
+    if ((this.mode === 'ai' || this.mode === 'sng') && streetBefore !== P.STREET.PREFLOP && toCallBefore > 0) {
       const bucket = this._postByTexture[texBefore];
       const sBucket = this._postByStreet[streetBefore];
       if (action === 'fold') { bucket.fold++; sBucket.fold++; }
@@ -6059,7 +6066,9 @@ Page({
         let opponentTendency = null;
         let opponentFoldFreq = null;
         let opponentAggro = null;
-        if (this.mode === 'ai' && this.level === 'expert' && this._humanVpipHands >= 3) {
+        // P1（2026-12-30）：SNG 高手场同样启用跨手读人反制（level==='expert' 才有；
+        // SNG 新手/进阶场只统计不反制，与 AI 桌口径一致）。
+        if ((this.mode === 'ai' || this.mode === 'sng') && this.level === 'expert' && this._humanVpipHands >= 3) {
           const humanVpip = this._humanVpipCount / this._humanVpipHands;
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
           // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。

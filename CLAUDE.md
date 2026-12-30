@@ -25,7 +25,7 @@ npm run visual:render           # 只渲染到 scripts/visual/out/，不比对
 npm run visual:update           # 确认画面变化符合预期后更新基线
 ```
 
-测试全部是自研断言脚本（无 jest/mocha），**统一放在仓库根 `tests/`**（2026-12-29 目录整理从 miniprogram/ 与根目录收拢而来），直接 `node tests/xxx.js` 运行，失败项会打印 label。跑单个测试：`node tests/test-room-sync.js` 或对应 npm script。`npm test` = 12 个脚本全跑（2401 项断言），分两类：**行为/格式校验**（引擎 test-core / 牌桌页 test-miniprogram-logic / 房卡 test-cards（名字历史遗留，内容不是牌面）/ 云规范 test-cloud-integration / 首页 test-index-logic / 跨设备同步 test-room-sync / SDK test-sdk-load / JS 语法 check-js-syntax / WXML check-wxml / 打包规则 check-pack-rules / 视觉回归工具自检 visual/selftest）与**云端迁移护栏 check-cloud-migration**（见下）。改动后必须过。断言数是硬口径——改动后新增/删除断言要在 commit message 里说明。截图脚本（`visual/run.js`、`visual/compare.js`）依赖本机 Chrome 与基线图，**故意不并入 `npm test`**，跑 `npm run visual` 单独执行；`visual/selftest.js` 是纯 JS，已并入 `npm test`。
+测试全部是自研断言脚本（无 jest/mocha），**统一放在仓库根 `tests/`**（2026-12-29 目录整理从 miniprogram/ 与根目录收拢而来），直接 `node tests/xxx.js` 运行，失败项会打印 label。跑单个测试：`node tests/test-room-sync.js` 或对应 npm script。`npm test` = 12 个脚本全跑（2547 项断言），分两类：**行为/格式校验**（引擎 test-core / 牌桌页 test-miniprogram-logic / 房卡 test-cards（名字历史遗留，内容不是牌面）/ 云规范 test-cloud-integration / 首页 test-index-logic / 跨设备同步 test-room-sync / SDK test-sdk-load / JS 语法 check-js-syntax / WXML check-wxml / 打包规则 check-pack-rules / 视觉回归工具自检 visual/selftest）与**云端迁移护栏 check-cloud-migration**（见下）。改动后必须过。断言数是硬口径——改动后新增/删除断言要在 commit message 里说明。截图脚本（`visual/run.js`、`visual/compare.js`）依赖本机 Chrome 与基线图，**故意不并入 `npm test`**，跑 `npm run visual` 单独执行；`visual/selftest.js` 是纯 JS，已并入 `npm test`。
 
 ## 目录结构与双树结构（易踩坑）
 

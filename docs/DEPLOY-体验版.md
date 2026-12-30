@@ -36,9 +36,9 @@
 ## 二、上传前预检（已全部通过）
 
 ```
-node scripts/check-pack-rules.js   →  全部通过：5 项断言 ✓
-node scripts/check-wxml.js         →  WXML 静态检查全部通过：4 项断言 ✓（3 个文件）
-npm test                           →  9 个套件全部通过（1126 项断言）
+node scripts/check-pack-rules.js   →  全部通过：17 项断言 ✓
+node scripts/check-wxml.js         →  WXML 静态检查全部通过：10 项断言 ✓（5 个文件）
+npm test                           →  12 个套件全部通过（2547 项断言）
 cmp core/poker-core.js miniprogram/core/poker-core.js   →  引擎双副本一致 ✓
 ```
 
