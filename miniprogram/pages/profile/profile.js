@@ -243,19 +243,19 @@ Page({
     const best = this.data.highlightBest;
     if (best && best.summary) {
       return {
-        title: '我在「博弈论」打出了' + best.summary + '！',
+        title: '我在「概率与博弈」打出了' + best.summary + '！',
         path: '/pages/index/index'
       };
     }
-    return { title: '博弈论 · 好友房德州扑克', path: '/pages/index/index' };
+    return { title: '概率与博弈 · 好友房', path: '/pages/index/index' };
   },
 
   onShareTimeline() {
     const best = this.data.highlightBest;
     if (best && best.summary) {
-      return { title: '我在「博弈论」打出了' + best.summary + '！' };
+      return { title: '我在「概率与博弈」打出了' + best.summary + '！' };
     }
-    return { title: '博弈论 · 好友房德州扑克' };
+    return { title: '概率与博弈 · 好友房' };
   },
 
   /** 列表触底：加载下一页战绩 */

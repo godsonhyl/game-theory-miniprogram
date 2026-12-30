@@ -9,7 +9,7 @@
   "window": {
     "backgroundTextStyle": "dark",
     "navigationBarBackgroundColor": "#0d1a17",
-    "navigationBarTitleText": "博弈论",
+    "navigationBarTitleText": "概率与博弈",
     "navigationBarTextStyle": "white",
     "backgroundColor": "#0d1a17"
   },

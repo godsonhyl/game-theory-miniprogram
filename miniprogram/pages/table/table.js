@@ -218,7 +218,7 @@ const RAISE_PRESET_BB = { bb25: 2.5, bb30: 3, bb40: 4 };
 
 /** G5：分享卡摘要文案——只露「盈亏语气」不露桌码/对手名（与高光分享同口径） */
 function netTextSharedOf(res, myGain, myLost, won) {
-  if (won) return '我在「博弈论」赢了 ' + myGain + ' 筹码！';
+  if (won) return '我在「概率与博弈」赢了 ' + myGain + ' 筹码！';
   return '这手我输了 ' + myLost + ' 筹码，再接再厉';
 }
 /** 翻前 6 档：最小 / 2.5bb / 3bb / 4bb / 全下 / 自定义（BB 语言） */
@@ -3425,7 +3425,7 @@ Page({
 
   /** 转发内容：好友房带房间号，好友点开即自动加入 */
   onShareAppMessage() {
-    // 批⑦：若刚分享了高光，title 带高光摘要（「我在博弈论打出了皇家同花顺！」）
+    // 批⑦：若刚分享了高光，title 带高光摘要（「我在概率与博弈打出了皇家同花顺！」）
     // L5（2026-12-30 全量 review）：一致读改抽成帮助函数——此前只有转发消费
     // _shareHighlightTitle、朋友圈分支不消费，两次分享同一高光标题退化为
     // 一次有效；两个入口共用一个消费口避免行为漂移。
@@ -3452,7 +3452,7 @@ Page({
     }
     if (this.mode === 'friend') {
       return {
-        title: '来「博弈论」和我打一局，房间号 ' + this.roomNo,
+        title: '来「概率与博弈」和我打一局，房间号 ' + this.roomNo,
         path: '/pages/index/index?room=' + this.roomNo
       };
     }
@@ -3468,7 +3468,7 @@ Page({
 
   /** 分享标题：SNG 与 AI 对战分开（二者都是本机引擎，但赛制不同） */
   _shareTitle() {
-    return this.mode === 'sng' ? '博弈论 · SNG 淘汰赛' : '博弈论 · AI 对战';
+    return this.mode === 'sng' ? '概率与博弈 · SNG 淘汰赛' : '概率与博弈 · AI 对战';
   },
 
   /** 分享到朋友圈：好友房带房间号（max/dur 由 tryJoin 查房间行补齐，不塞 query） */
@@ -3484,7 +3484,7 @@ Page({
     }
     if (this.mode === 'friend') {
       return {
-        title: '来「博弈论」和我打一局，房间号 ' + this.roomNo,
+        title: '来「概率与博弈」和我打一局，房间号 ' + this.roomNo,
         query: 'room=' + this.roomNo
       };
     }
@@ -6002,7 +6002,7 @@ Page({
       const handName = (me && me.name) || highlightStore.summarize(rec, rec.type);
       const myHole = (rec.myHole || []).map((c, i) => this.cardData(c, i));
       const board = (rec.board || []).map((c, i) => this.cardData(c, i));
-      this._shareHighlightTitle = '我在「博弈论」打出了' + (rec.summary || handName) + '！';
+      this._shareHighlightTitle = '我在「概率与博弈」打出了' + (rec.summary || handName) + '！';
       this.setData({
         shareCardShow: true,
         shareCardData: {
@@ -6015,7 +6015,7 @@ Page({
       });
       return;
     }
-    this._shareHighlightTitle = '我在「博弈论」' + (share.handName ? '打出了' + share.handName + '，' : '') + share.summary;
+    this._shareHighlightTitle = '我在「概率与博弈」' + (share.handName ? '打出了' + share.handName + '，' : '') + share.summary;
     this.setData({
       shareCardShow: true,
       shareCardData: {

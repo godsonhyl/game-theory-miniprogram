@@ -1,5 +1,5 @@
 /**
- * 博弈论 · 德州扑克核心引擎（Texas Hold'em Core Engine）
+ * 概率与博弈 · 德州扑克核心引擎（Texas Hold'em Core Engine）
  * ---------------------------------------------------------------
  * 纯逻辑实现，零 DOM / 零网络依赖，可直接被以下环境复用：
  *   - 微信小程序（CommonJS: require('../../core/poker-core.js')）

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概述
 
-微信小程序「博弈论」（好友房 + AI 对战的德州扑克）。产品名为「博弈论」，但玩法是 Texas Hold'em——文档/合规语境中的「德州扑克」指玩法本身，不可替换为产品名。纯 JavaScript，零框架，无构建步骤（微信开发者工具直接编译）。
+微信小程序「概率与博弈」（好友房 + AI 对战的德州扑克）。产品名为「概率与博弈」，但玩法是 Texas Hold'em——文档/合规语境中的「德州扑克」指玩法本身，不可替换为产品名。纯 JavaScript，零框架，无构建步骤（微信开发者工具直接编译）。
 
 ## 常用命令
 

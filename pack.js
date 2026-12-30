@@ -145,7 +145,7 @@ function collect(dir, base = '') {
 
 function main() {
   console.log('='.repeat(54));
-  console.log('博弈论 · 打包');
+  console.log('概率与博弈 · 打包');
   console.log('='.repeat(54));
 
   if (!fs.existsSync(SRC)) {

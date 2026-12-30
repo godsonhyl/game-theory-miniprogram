@@ -393,7 +393,7 @@ const pageCtx = Object.assign({}, cfg, {
   /* ---------- 朋友圈分享 ---------- */
   ok(typeof cfg.onShareTimeline === 'function', 'index.js 定义了 onShareTimeline');
   const tl = pageCtx.onShareTimeline();
-  ok(tl && tl.title.indexOf('博弈论') >= 0, 'onShareTimeline 返回带标题的分享内容');
+  ok(tl && tl.title.indexOf('概率与博弈') >= 0, 'onShareTimeline 返回带标题的分享内容');
 
   /* ---------- 领卡失败 UI 分支：onClaimDaily / onClaimHands 的 toast 与 loading 配对 ----------
    * auth 层 rpc 幂等/并发在 test-cards.js 已充分覆盖，此处补页面层：

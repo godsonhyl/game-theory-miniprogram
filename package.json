@@ -1,7 +1,7 @@
 {
   "name": "game-theory-miniprogram",
   "version": "0.1.0",
-  "description": "博弈论小程序 — 好友房 + AI 对战，含边池结算与牌力分析",
+  "description": "概率与博弈小程序 — 好友房 + AI 对战，含边池结算与牌力分析",
   "private": true,
   "scripts": {
     "pack": "node pack.js",

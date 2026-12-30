@@ -4633,8 +4633,8 @@ while (guard++ < 400) {
     // 2026-10-21 用户：SNG 对局左上角显示的是「AI 对战」——标题必须按 sng 区分。
     ok(/pageTitle: this\.mode === 'friend' \? '好友房'[\s\S]{0,160}?this\.mode === 'sng' \? 'SNG 淘汰赛'/.test(tableSrc),
       'table.js pageTitle 对 sng 显示「SNG 淘汰赛」（不再一律 AI 对战）');
-    ok(/_shareTitle\(\)[\s\S]{0,120}?'博弈论 · SNG 淘汰赛'/.test(tableSrc),
-      'table.js 分享标题对 sng 显示「博弈论 · SNG 淘汰赛」');
+    ok(/_shareTitle\(\)[\s\S]{0,120}?'概率与博弈 · SNG 淘汰赛'/.test(tableSrc),
+      'table.js 分享标题对 sng 显示「概率与博弈 · SNG 淘汰赛」');
 
     // 2026-10-22 用户：9 人桌添加 8 个电脑玩家时有重名——名池 ≥9 且取名去重。
     // 2026-12-29 review：取名统一收敛到 _assignBotNames（按座位序赋名，名字

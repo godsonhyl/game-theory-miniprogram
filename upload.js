@@ -74,7 +74,7 @@ function checkSize() {
 
 async function main() {
   console.log('='.repeat(54));
-  console.log('博弈论 · 上传体验版');
+  console.log('概率与博弈 · 上传体验版');
   console.log('='.repeat(54));
 
   const { errors, keyPath } = checkConfig();

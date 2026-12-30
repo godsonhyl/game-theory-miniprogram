@@ -17,13 +17,12 @@ const { createDiagnosticWx } = require('./workbuddy-cloud-diagnostics');
 // ↓↓↓ 云服务开通后由平台下发，请勿手工修改或提交到公开仓库 ↓↓↓
 const PUBLIC_CONFIG = {
   endpoint: 'https://mp-api.app.workbuddy.host',
-  // 当前应用 wbapp_2qkKI2ZGSh13zUKRFfD8Cm（已授权，历史数据：档案 7 / 战绩 908 /
-  // 房间 54 / 座位 79 / 流水 8）。
-  // 2026-10-17 曾短暂切到另一个新建应用，因其未完成小程序授权导致真机登录失败，
-  // 已回退并废弃该应用（5 表全 0 行，无数据损失）。
-  // 教训：换应用 = 换空库 + 需重新授权，且应用只注册在创建它的那台设备，
-  // 详见 docs/DEPLOY-体验版.md「一之二、换云端应用」。
-  publishableKey: 'wbpk_2qkKI2ZGSh13zUKRFfD8Cm_72rqo2gDsN0YTv64Kn69YK7miDGvZLFT'
+  // 当前应用 wbapp_3X5tkhGEU0F2hOFOROYxIy（「概率与博弈」，2026-12-30 新建）。
+  // 由 workbuddy_cloud_service activate 返回的 publicConfig 下发；
+  // 该应用与小程序应用卡同一身份（.wbapp_3X5tkhGEU0F2hOFOROYxIy），后续发布复用。
+  // 旧应用 wbapp_uIauWafvwoMnWTVRBo6MKh 云端登记名固化为「德州扑克体验版」无法改，
+  // 故用新名重建应用并已在空库重跑 000/001/002 迁移。
+  publishableKey: 'wbpk_3X5tkhGEU0F2hOFOROYxIy_ATAYv0YhfpXouv7rJTZm2Ad4FK6qvZAQ'
 };
 // ↑↑↑ ↑↑↑
 

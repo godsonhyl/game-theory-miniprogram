@@ -394,11 +394,11 @@ Page({
     const no = this.data.createdRoomNo;
     if (no) {
       return {
-        title: '来「博弈论」和我打一局，房间号 ' + no,
+        title: '来「概率与博弈」和我打一局，房间号 ' + no,
         path: '/pages/index/index?room=' + no
       };
     }
-    return { title: '博弈论 · 好友房德州扑克', path: '/pages/index/index' };
+    return { title: '概率与博弈 · 好友房', path: '/pages/index/index' };
   },
 
   /** 分享到朋友圈：与 onShareAppMessage 同路径（有房间号时带 query；max/dur 同样
@@ -407,11 +407,11 @@ Page({
     const no = this.data.createdRoomNo;
     if (no) {
       return {
-        title: '来「博弈论」和我打一局，房间号 ' + no,
+        title: '来「概率与博弈」和我打一局，房间号 ' + no,
         query: 'room=' + no
       };
     }
-    return { title: '博弈论 · 好友房德州扑克' };
+    return { title: '概率与博弈 · 好友房' };
   },
 
   /** 创建成功弹窗：关闭 */

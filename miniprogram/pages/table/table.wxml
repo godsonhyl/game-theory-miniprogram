@@ -684,7 +684,7 @@
        零 canvas 硬约束：微信生图唯一途径不可用，定为预览弹层 + open-type="share" 带摘要 title。 -->
   <view class="help-mask" wx:if="{{shareCardShow}}" bindtap="onShareCardClose">
     <view class="share-card" catchtap="onBlockTap">
-      <text class="share-card-brand">博弈论 · 德州扑克</text>
+      <text class="share-card-brand">概率与博弈</text>
       <text class="share-card-hand">{{shareCardData.handName}}</text>
       <text class="share-card-summary">{{shareCardData.summary}}</text>
 
