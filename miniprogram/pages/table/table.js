@@ -20,6 +20,7 @@ const sngStore = require('../../utils/sng-store'); // SNG 结算单存档（本�
 const advisor = require('../../utils/advisor');   // AI 教学提示文案（起手牌分类 + 牌理解释，仅练习模式）
 const botProfiles = require('../../utils/bot-profiles'); // AI 角色档案：9 角色 style + 台词 + 马脚（批② + 2026-12-29 补齐 9 人）
 const styleAnalyzer = require('../../utils/style-analyzer'); // 风格分析：analyzeOpponent 给对手画像页用（批⑥）
+const tableFormat = require('../../utils/table-format'); // 纯展示格式化/动作文案（盲注级/筹码/倒计时/行动标签/牌码）
 
 /**
  * 单次行动倒计时（秒）：计时环按此值计算进度，且在远端模式下与
@@ -2911,9 +2912,9 @@ Page({
     if (blindTimer) { clearInterval(blindTimer); blindTimer = null; }
   },
 
-  /** 盲注级文案：sb/bb →「10/20」 */
+  /** 盲注级文案：sb/bb →「10/20」（实现见 utils/table-format） */
   fmtBlind(sb, bb) {
-    return Math.round(sb) + '/' + Math.round(bb);
+    return tableFormat.fmtBlind(sb, bb);
   },
 
   /**
@@ -2923,10 +2924,7 @@ Page({
    * 撑不下 6 位数字。非数字/空原样返回（空位 stack='' 的 wx:if 语义保持）。
    */
   fmtStack(n) {
-    if (typeof n !== 'number' || !isFinite(n)) return n;
-    if (Math.abs(n) < 10000) return String(n);
-    const wan = Math.round(n / 1000) / 10;   // 万位保留 1 位小数
-    return (wan % 1 === 0 ? String(Math.round(wan)) : String(wan)) + '万';
+    return tableFormat.fmtStack(n);
   },
 
   /**
@@ -2968,15 +2966,9 @@ Page({
     if (clock) { clearInterval(clock); clock = null; }
   },
 
-  /** 剩余秒 → mm:ss（超过 1 小时显示 h:mm:ss） */
+  /** 剩余秒 → mm:ss（超过 1 小时显示 h:mm:ss；实现见 utils/table-format） */
   fmtRemain(sec) {
-    const s = Math.max(0, Number(sec) || 0);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const ss = s % 60;
-    const mm = String(m).padStart(2, '0');
-    const sss = String(ss).padStart(2, '0');
-    return h > 0 ? (h + ':' + mm + ':' + sss) : (mm + ':' + sss);
+    return tableFormat.fmtRemain(sec);
   },
 
   /**
@@ -5188,12 +5180,9 @@ Page({
     }
   },
 
-  /** 'As' → 'A♠'；'Th' → '10♥' */
+  /** 'As' → 'A♠'；'Th' → '10♥'（实现见 utils/table-format） */
   codeToStr(code) {
-    // 解析仍按机读码（单字符点数）走，只有输出改用显示文本
-    const r = P.RANK_NAMES.indexOf(code[0]);
-    const s = P.SUIT_NAMES.indexOf(code[1]);
-    return (r < 0 || s < 0) ? code : P.RANK_DISPLAY[r] + P.SUIT_CHARS[s];
+    return tableFormat.codeToStr(code);
   },
 
   renderAdvice(isMyTurn) {
@@ -6210,18 +6199,11 @@ Page({
    * 从返回值读 currentBet 恒为 undefined、文案会错标成「下注」。
    */
   actLabel(d, currentBet) {
-    if (d.action === 'fold') return '弃牌';
-    if (d.action === 'check') return '过牌';
-    if (d.action === 'call') return '跟注';
-    if (d.action === 'allin') return '全下';
-    return ((currentBet | 0) === 0 ? '下注 ' : '加注 ') + d.amount;
+    return tableFormat.actLabel(d, currentBet);
   },
 
   actClsOf(action) {
-    if (action === 'fold') return 'act-f';
-    if (action === 'raise') return 'act-r';
-    if (action === 'allin') return 'act-a';
-    return '';
+    return tableFormat.actClsOf(action);
   },
 
   pickTalk(d, profile) {

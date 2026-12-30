@@ -3529,9 +3529,12 @@ while (guard++ < 400) {
    * 比昵称还暗，桌面距离不可读；stack 原样直塞长数字会挤爆 104rpx 座位卡）。
    * fmtStack 万位紧凑格式 + 金色 700 字重 + 筹码图标，三端（座位环/等待室/myzone）同口径。 */
   function guardStackClarity(tableSrc, wxmlSrc, wxssSrc) {
+    // fmtStack 实现已抽到 utils/table-format.js（table.js 保留同名薄转发）；
+    // 紧凑格式口径断言改查模块源码，转发签名仍须留在 table.js。
+    const formatSrc = fs.readFileSync(path.join(MP, 'utils', 'table-format.js'), 'utf8');
     ok(/fmtStack\(n\) \{/.test(tableSrc) &&
-      /Math\.abs\(n\) < 10000/.test(tableSrc) && /\+ '万'/.test(tableSrc),
-      '#14-1 fmtStack 纯函数（<1万原样，>=1万折万位去尾零）');
+      /Math\.abs\(n\) < 10000/.test(formatSrc) && /\+ '万'/.test(formatSrc),
+      '#14-1 fmtStack 纯函数（<1万原样，>=1万折万位去尾零），实现见 table-format');
     ok(/stack: this\.fmtStack\(p\.stack\)/.test(tableSrc),
       '#14-1 牌局中座位筹码走 fmtStack');
     ok(/stack: empty \? '' : this\.fmtStack\(Number\(s\.stack\) \|\| DEFAULT_BUY_IN\)/.test(tableSrc),
@@ -3715,8 +3718,11 @@ while (guard++ < 400) {
     // C2 修正（2026-10-17）：aiDecide 返回值只有 {action,amount,reason}，不带
     // ctx 透传的 currentBet——actLabel 必须显式收第二参（scheduleAI 调用处传
     // game.currentBet），从返回值读恒 undefined、气泡会错标成「下注」。
+    // actLabel 实现已抽到 table-format.js；下注/加注分支口径断言改查模块源码，
+    // 双参签名（currentBet 由调用处传入）仍须留在 table.js。
+    const actFormatSrc = fs.readFileSync(path.join(MP, 'utils', 'table-format.js'), 'utf8');
     ok(/actLabel\(d, currentBet\)/.test(tableSrc) &&
-      /\(currentBet \| 0\) === 0 \? '下注 ' : '加注 '/.test(tableSrc),
+      /\(currentBet \| 0\) === 0 \? '下注 ' : '加注 '/.test(actFormatSrc),
       'C2 actLabel(d, currentBet) 双参口径（AI 气泡同口径，currentBet 由调用处传入）');
     ok(/this\.actLabel\(d, game\.currentBet\)/.test(tableSrc),
       'C2 scheduleAI 调用 actLabel 时透传 game.currentBet');
