@@ -22,6 +22,7 @@ const botProfiles = require('../../utils/bot-profiles'); // AI 角色档案：9 
 const styleAnalyzer = require('../../utils/style-analyzer'); // 风格分析：analyzeOpponent 给对手画像页用（批⑥）
 const tableFormat = require('../../utils/table-format'); // 纯展示格式化/动作文案（盲注级/筹码/倒计时/行动标签/牌码）
 const opponentSignal = require('../../utils/opponent-signal'); // 对手读数反制信号折算（VPIP 调紧/小样本收缩）
+const tableView = require('../../utils/table-view'); // 视图派生纯函数（动作差异标签/最佳成手高亮/风格条）
 
 /**
  * 单次行动倒计时（秒）：计时环按此值计算进度，且在远端模式下与
@@ -2304,39 +2305,9 @@ Page({
     });
   },
 
-  /** _mirrorDiffActs 的纯推断核心（可单测）。返回 [{seat, text, cls}]。 */
+  /** _mirrorDiffActs 的纯推断核心（实现见 utils/table-view；可单测）。返回 [{seat, text, cls}]。 */
   diffActLabels(prev, players, currentBet) {
-    const out = [];
-    players.forEach(p => {
-      const beforeBet = Number(prev.bets[p.seat]);
-      const wasFolded = !!prev.folded[p.seat];
-      const wasAllIn = !!prev.allIn[p.seat];
-      if (!wasFolded && p.folded) {
-        out.push({ seat: p.seat, text: '弃牌', cls: 'act-f' });
-        return;
-      }
-      if (!wasAllIn && p.allIn) {
-        out.push({ seat: p.seat, text: '全下', cls: 'act-a' });
-        return;
-      }
-      if (p.bet > beforeBet) {
-        if (p.bet >= currentBet) {
-          // += 到达当前注：增前街内有注是加注，无注是首个下注（与 actLabel 同口径）
-          const verb = beforeBet > 0 ? '加注 ' : '下注 ';
-          out.push({ seat: p.seat, text: verb + p.bet, cls: 'act-r' });
-        } else {
-          out.push({ seat: p.seat, text: '跟注', cls: '' });
-        }
-      } else if (p.bet === beforeBet && p.seat === prev.actionSeat &&
-                 currentBet === p.bet) {
-        // bet 不变且该座位上一帧持有行动权且注 = 街内最高注 → 过牌。
-        // 附 currentBet===p.bet 防 preflop 盲注位被误标（盲注推入后 bet=currentBet
-        // 但从不是他的主动动作……严格说盲注位 actionSeat afterEach 会离开，正常
-        // 帧序下不会命中；此判据宁空不错，边角漏标不误导）。
-        out.push({ seat: p.seat, text: '过牌', cls: '' });
-      }
-    });
-    return out;
+    return tableView.diffActLabels(prev, players, currentBet);
   },
 
   // ---------- 牌局快照：中途退出后可重新进入续局 ----------
@@ -4704,16 +4675,9 @@ Page({
     };
   },
 
-  /** 把 style 6 字段转风格条数组（每项 {label, pct}），pct = 字段值*100 取整。 */
+  /** 把 style 6 字段转风格条数组（实现见 utils/table-view），每项 {label, pct}。 */
   _buildStyleBars(style) {
-    if (!style) return [];
-    return [
-      { label: '激进', pct: Math.round((style.aggro || 0) * 100) },
-      { label: '紧度', pct: Math.round((style.tight || 0) * 100) },
-      { label: '诈唬', pct: Math.round((style.bluffFreq || 0) * 100) },
-      { label: '英雄跟', pct: Math.round((style.heroCall || 0) * 100) },
-      { label: '慢打', pct: Math.round((style.slowplay || 0) * 100) }
-    ];
+    return tableView.buildStyleBars(style);
   },
 
   /** 切本手 events 调 analyzeOpponent 算单对手单局统计。 */
@@ -4797,13 +4761,9 @@ Page({
     return d;
   },
 
-  /** 摊牌时把「最佳成手 5 张」标出来：传入 code 集合，给牌数据打 hi 标记 */
+  /** 摊牌时把「最佳成手 5 张」标出来（实现见 utils/table-view）：传入 code 集合，给牌数据打 hi 标记 */
   markBest(cards, bestSet) {
-    if (!bestSet) return cards;
-    return cards.map(c => {
-      c.hi = bestSet.has(c.code);
-      return c;
-    });
+    return tableView.markBest(cards, bestSet);
   },
 
   /** 操作反馈：震动（音效由 sfx 事件泵按动作类型精确发声，这里不再叠 click） */
