@@ -842,6 +842,17 @@
     // 纹理因子：干燥面诈唬略多、价值尺度略收；湿润面诈唬收敛、强牌尺度略增。
     const bluffMul = boardWet ? 0.85 : 1.10;
     const fracMul = boardWet ? 1.05 : 0.95;
+    // 阶段八：价值尺度反制跟注倾向。对手不易弃牌（低 foldFreq，松跟支付强）→ 价值/薄
+    // 价值尺度略增，多榨一层；易弃牌（高 foldFreq）→ 跟不住，薄价值别打太重。中性 0.5
+    // 乘 1，幅度封顶 ±10%；null/缺省不调整。复用 ctx.opponentFoldFreq，不新增信号。
+    let valueSizeAdj = 1;
+    {
+      const ffRaw = ctx.opponentFoldFreq;
+      if (ffRaw !== undefined && ffRaw !== null) {
+        const ffc = Math.max(0, Math.min(1, ffRaw));
+        valueSizeAdj = Math.max(0.9, Math.min(1.1, 1 + (0.5 - ffc) * 0.2));
+      }
+    }
 
     /* ---- 牌力分档（2026-10-19 资深玩家 review 第三轮）----
      * 旧实现只有一条线 equity > 0.66 就「价值加注」，且加注量恒为
@@ -866,7 +877,7 @@
     // frac = 「加注到当前底池的几倍」的增量部分。真人价值加注的标杆尺度：
     //   薄价值 ~1.4 池（跟注+小加）、标准 ~1.7 池、超强 ~2.0 池（近乎全下压力）。
     // 旧值 0.5/0.75/1.2 → 换算成 1.5/1.75/2.2 倍池，最高档超了 2 倍池显得离谱。
-    const tierFrac = [0, 0.40, 0.70, 1.00][valueTier] * sizeScale * fracMul;
+    const tierFrac = [0, 0.40, 0.70, 1.00][valueTier] * sizeScale * fracMul * valueSizeAdj;
     const tierBetTo = function () {
       // 价值加注的标准口径：raiseTo = 当前底池 × (1 + frac)。
       // ⚠️ 踩过三次，记录一下口径演进，避免后人再试错：
@@ -980,7 +991,7 @@
     // 薄价值加注：顶对类(tier1)干燥面单挑可小加注榨取；湿润面/多人底池只跟注控池。
     const thinValueEligible = valueTier === 1 && !boardWet && numActive === 2 && equity >= 0.66;
     if (thinValueEligible && rndFloat() < 0.4 + aggressive * 0.3) {
-      const thinFrac = 0.40 * sizeScale * fracMul;
+      const thinFrac = 0.40 * sizeScale * fracMul * valueSizeAdj;
       const thinWant = Math.max(Math.round(pot * (1 + thinFrac)), currentBet + toCall);
       return raiseDecision(thinWant, '薄价值加注');
     }

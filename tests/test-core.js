@@ -1371,6 +1371,31 @@ console.log('\n【9.5】AI 决策可复现性 + 下注尺度因子（玩家审�
     if (P.aiDecide(aggroCtx(0.1, i)).action === 'raise') aggroLo++;
   }
   ok(aggroHi <= aggroLo, '高侵略对手半诈唬加注 ≤ 低侵略（' + aggroHi + ' vs ' + aggroLo + '）');
+
+  // —— 阶段八：价值尺度反制跟注倾向。松跟（低弃牌率）价值注略大，易弃（高弃牌率）略收；
+  // null 缺省不调整。强暗三走强牌价值加注线（无 rng 概率分支，金额确定可比对）。
+  {
+    const vBoard = [cc(12, 0), cc(11, 0), cc(2, 1)];
+    const vHole = [cc(12, 1), cc(12, 2)];
+    const valCtx = (ff, tag) => ({
+      hole: vHole, board: vBoard, pot: 100, toCall: 50, stack: 1000, currentBet: 50,
+      numActive: 2, positionFactor: 0.5,
+      style: { aggro: 0.5, tight: 0.5, bluffFreq: 0, heroCall: 0, slowplay: 0 },
+      minRaiseTo: 100, maxRaiseTo: 1000, canRaise: true, bb: 20,
+      opponentFoldFreq: ff, rng: P.createRng('val-' + tag)
+    });
+    const loose = P.aiDecide(valCtx(0.1, 'loose'));   // 松跟支付强
+    const mid = P.aiDecide(valCtx(0.5, 'mid'));      // 中性
+    const tightFold = P.aiDecide(valCtx(0.9, 'tight')); // 易弃跟不住
+    ok(loose.action === 'raise' || loose.action === 'allin', '松跟玩家强牌仍加注');
+    ok(mid.action === 'raise' || mid.action === 'allin', '中性对手强牌仍加注');
+    ok(tightFold.action === 'raise' || tightFold.action === 'allin', '易弃玩家强牌仍加注');
+    ok(loose.amount >= mid.amount && mid.amount >= tightFold.amount,
+      '价值加注额随弃牌率升高而收敛（松跟 ' + loose.amount + ' ≥ 中性 ' + mid.amount +
+      ' ≥ 易弃 ' + tightFold.amount + '）');
+    const none = P.aiDecide(Object.assign(valCtx(0.5, 'none'), { opponentFoldFreq: null }));
+    ok(none.amount === mid.amount, 'foldFreq 缺省 null 时价值尺度与中性一致（不调整）');
+  }
 }
 
 /* ⑧ 听牌术语正确性（新手可玩性 review 2026-10-19）。
