@@ -44,7 +44,8 @@ const __appSingleton = {
     profile: { nickname: '玩家', room_cards: 12, total_hands: 10, total_wins: 4, total_net: 30, owner_id: 'u_test' }
   },
   login: async () => {},
-  consumeRoomCard: async n => ({ ok: true, roomCards: 12 - n })
+  // 记录入参 token：index.js onCreateRoom 现在传 room.room_no 做幂等 token（不再只传 1）
+  consumeRoomCard: async (n, token) => { global.__consumeArgs = { n, token }; return { ok: true, roomCards: 12 - n }; }
 };
 global.getApp = () => __appSingleton;
 
@@ -339,6 +340,21 @@ const pageCtx = Object.assign({}, cfg, {
   authMod.auth.closeRoom = origCloseRoom;
   global.__cardError = false;
 
+  /* ---------- 建房扣卡 token 透传：index.js 用 room.room_no 做幂等 token ----------
+   * 真实云 rpc poker_consume_room_card 靠 (owner_id, p_token) 唯一约束做幂等。
+   * index.js onCreateRoom 现在把 room.room_no 透传到 app.consumeRoomCard(1, room.room_no)，
+   * 同一房间重发不二次扣。此处验证单例入参拿到的是 room_no='888888'（createRoom stub 返回）。 */
+  {
+    __appSingleton.consumeRoomCard = origConsume;
+    global.__consumeArgs = null;
+    await pageCtx.onCreateRoom(6, 30);
+    await new Promise(r => setTimeout(r, 60));
+    ok(global.__consumeArgs && global.__consumeArgs.n === 1,
+      'consumeRoomCard 传入 count=1: ' + JSON.stringify(global.__consumeArgs));
+    ok(global.__consumeArgs && global.__consumeArgs.token === '888888',
+      'consumeRoomCard 传入 token=room.room_no(888888) 做幂等键: ' + JSON.stringify(global.__consumeArgs));
+  }
+
   /* ---------- 分享参数校验：onLoad 的 room 参数 ---------- */
   // 合法 6 位数字 → 自动尝试加入
   global.__nav = null;
@@ -380,11 +396,13 @@ const pageCtx = Object.assign({}, cfg, {
   ok(tl && tl.title.indexOf('博弈论') >= 0, 'onShareTimeline 返回带标题的分享内容');
 
   /* ---------- 领卡失败 UI 分支：onClaimDaily / onClaimHands 的 toast 与 loading 配对 ----------
-   * auth 层乐观锁/并发在 test-cards.js 已充分覆盖，此处补页面层：
+   * auth 层 rpc 幂等/并发在 test-cards.js 已充分覆盖，此处补页面层：
    *   ① 每日领取成功 → toast「+N 张房卡」并刷新展示；
-   *   ② 每日领取已领过（ok:false）→ toast「今日已领取」；
-   *   ③ 对局奖励无可领（ok:false）→ toast「再打 N 手」；
+   *   ② 每日领取已领过（真实契约 ok:true,gained:0,reason:'今日已领取'）→ toast reason；
+   *   ③ 对局奖励无可领（真实契约 ok:true,gained:0,reason:'还差 N 手'）→ toast reason；
    *   ④ 底层抛错 → catch toast「领取失败」且 hideLoading 必被调用（防转圈卡死）。
+   * ⚠️ 真实 rpc：已领过/不足都返回 ok:true,gained:0（不是 ok:false）——页面 handler 据此
+   *    改判「!r.ok || !r.gained」决定是否提示，否则会给已领用户 toast「+0 张房卡」。
    * toasts 数组捕获 showToast 标题，hideLoading 用计数器验证配对。 */
   {
     const origClaimDaily = authMod.auth.claimDailyCards;
@@ -401,13 +419,13 @@ const pageCtx = Object.assign({}, cfg, {
     ok(dataStore.roomCards === 14, '每日领取成功后 roomCards 刷新展示');
     ok(hideCount === 1, '每日领取成功路径调用 hideLoading 收起转圈');
 
-    // ② 每日领取已领过（ok:false）
-    authMod.auth.claimDailyCards = async () => ({ ok: false, reason: '今日已领取，明天再来', roomCards: 12 });
+    // ② 每日领取已领过（真实契约 ok:true, gained:0, reason:'今日已领取'）
+    authMod.auth.claimDailyCards = async () => ({ ok: true, gained: 0, reason: '今日已领取', roomCards: 12 });
     toasts.length = 0; hideCount = 0;
     await pageCtx.onClaimDaily();
-    ok(toasts.indexOf('今日已领取，明天再来') >= 0,
-      '每日领取已领过 → toast 显示 reason「今日已领取，明天再来」');
-    ok(hideCount === 1, '每日领取 ok:false 路径也调用 hideLoading（不卡转圈）');
+    ok(toasts.indexOf('今日已领取') >= 0,
+      '每日领取已领过（ok:true,gained:0）→ toast 显示 reason「今日已领取」');
+    ok(hideCount === 1, '每日领取 gained:0 路径也调用 hideLoading（不卡转圈）');
 
     // ④ 每日领取底层抛错 → catch toast「领取失败」
     authMod.auth.claimDailyCards = async () => { throw new Error('网络异常'); };
@@ -424,13 +442,13 @@ const pageCtx = Object.assign({}, cfg, {
     ok(dataStore.roomCards === 15, '对局奖励成功后 roomCards 刷新展示');
     ok(hideCount === 1, '对局奖励成功路径调用 hideLoading 收起转圈');
 
-    // ③ 对局奖励无可领（ok:false）
-    authMod.auth.claimHandBonus = async () => ({ ok: false, reason: '再打 3 手可领 1 张', roomCards: 15 });
+    // ③ 对局奖励无可领（真实契约 ok:true, gained:0, reason:'还差 N 手'）
+    authMod.auth.claimHandBonus = async () => ({ ok: true, gained: 0, reason: '还差 3 手', roomCards: 15 });
     toasts.length = 0; hideCount = 0;
     await pageCtx.onClaimHands();
-    ok(toasts.indexOf('再打 3 手可领 1 张') >= 0,
-      '对局奖励无可领 → toast 显示 reason「再打 3 手可领 1 张」');
-    ok(hideCount === 1, '对局奖励 ok:false 路径也调用 hideLoading（不卡转圈）');
+    ok(toasts.indexOf('还差 3 手') >= 0,
+      '对局奖励无可领（ok:true,gained:0）→ toast 显示 reason「还差 3 手」');
+    ok(hideCount === 1, '对局奖励 gained:0 路径也调用 hideLoading（不卡转圈）');
 
     // ④' 对局奖励底层抛错 → catch toast
     authMod.auth.claimHandBonus = async () => { throw new Error('发放失败'); };
@@ -483,6 +501,24 @@ const pageCtx = Object.assign({}, cfg, {
     authMod.auth.findRoom = realFind;
   }
 
+  /* ---------- tryJoin 登录等待有 5s 上限（不空等卡死） ----------
+   * 行为：app.globalData.ready 一直为 false 时，tryJoin 的登录等待 Promise 5 秒后兜底放行，
+   *   不让用户对着「登录中…」转圈空等。此处用假时钟直接验证等待 Promise 带 setTimeout 兜底。 */
+  {
+    const origReady = __appSingleton.globalData.ready;
+    __appSingleton.globalData.ready = false;
+    const realFind = authMod.auth.findRoom;
+    authMod.auth.findRoom = () => Promise.resolve({ room_no: '500001', max_players: 6, duration_min: 0, status: 'active' });
+    global.__nav = null;
+    const p = pageCtx.tryJoin('500001');
+    // 等足够久（超过 5s 兜底 + findRoom），观察最终能进桌而非一直 pending
+    await new Promise(r => setTimeout(r, 5800));
+    ok(global.__nav && global.__nav.indexOf('room=500001') > 0,
+      'ready 一直 false：5s 兜底放行后仍能进桌（不空等卡死）: ' + global.__nav);
+    __appSingleton.globalData.ready = origReady;
+    authMod.auth.findRoom = realFind;
+  }
+
   /* ---------- 房间保留 7 天 + 复盘入口（新需求 2026-10-18） ----------
    * 行为：listMyRooms 返回 ended 房（expires_at 在未来）→ 列表标记为 ended、
    *   剩余天数 > 0、进入文案「复盘」、liveText「复盘 · 剩 X 天」；点卡片进房带 ended=1。 */
@@ -530,6 +566,28 @@ const pageCtx = Object.assign({}, cfg, {
       ok(/poker_hand_replays/.test(m), '迁移新建复盘表 poker_hand_replays');
       ok(/expires_at/.test(m), '迁移为 poker_rooms 加 expires_at 列');
       ok(/interval '7 days'/.test(m), 'close_room 有对战→ ended + 7 天逻辑');
+    }
+  }
+
+  /* ---------- 结构守卫：基础表 DDL（000-base-tables.sql）落地 ----------
+   * 001/002 的 rpc 都假设 4 张基础表 + RLS 已存在（poker_profiles/records/rooms/room_seats），
+   * 但此前仓库里没有它们的 CREATE TABLE DDL——换云端应用重跑时表都不存在，rpc 全报
+   * "relation does not exist"。此处守卫 000 迁移文件存在且含 4 表建表语句。 */
+  {
+    const fs = require('fs');
+    const migDir = require('path').join(MP, '..', 'migrations');
+    const f = fs.readdirSync(migDir).filter(x => /000-base-tables/.test(x));
+    ok(f.length === 1, '存在基础表迁移文件 000-base-tables.sql');
+    if (f.length === 1) {
+      const m = fs.readFileSync(require('path').join(migDir, f[0]), 'utf8');
+      ['CREATE TABLE IF NOT EXISTS public.poker_profiles',
+       'CREATE TABLE IF NOT EXISTS public.poker_records',
+       'CREATE TABLE IF NOT EXISTS public.poker_rooms',
+       'CREATE TABLE IF NOT EXISTS public.poker_room_seats']
+        .forEach(t => ok(m.indexOf(t) >= 0, '000 迁移含 ' + t));
+      // RLS + owner 策略是隔离基础
+      ok(/ENABLE ROW LEVEL SECURITY/.test(m), '000 迁移启用 RLS');
+      ok(/auth\.uid\(\)/.test(m), '000 迁移含 auth.uid() 默认值/策略');
     }
   }
 

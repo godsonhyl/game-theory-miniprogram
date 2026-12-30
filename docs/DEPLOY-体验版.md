@@ -1,9 +1,8 @@
 # 开发者工具 + touristappid 体验版部署清单
 
-> 生成时间：2026-10-27（第 15 轮更新）　代码版本：`849427f`
-> 📌 已与 `origin/master` 同步（快进合并远端 101 个提交，无冲突）；全量测试 10 个套件全绿。
-> ⚠️ **touristappid 试用通道今天（2026-10-27）到期**——现在就是到期日。
->    到期后现有体验版会失效，必须换成**真实 AppID** 重新上传（见文末第六节）。
+> 生成时间：2026-12-30　代码版本：`6e38a5d`（全量 review 修复批之前）
+> 📌 全量测试 12 个套件全绿（2580 项断言）。
+> ⚠️ **touristappid 试用通道已于 2026-10-27 到期**，须换成**真实 AppID** 重新上传（见文末第六节）。
 > ⚠️ 历史事故 80051：vendor SDK 单文件超 512KB 会发布失败。已用 terser 压到 286KB，
 >    改动 `utils/vendor/` 时必须守住这条线。
 
@@ -12,10 +11,11 @@
 | 项 | 状态 |
 |---|---|
 | `project.config.json` | ✅ `appid: touristappid`、`miniprogramRoot: miniprogram/`、`libVersion: 3.5.5` |
-| `packOptions.ignore` | ✅ 已排除测试文件 / package*.json / node_modules / dist |
-| 云 SDK | ✅ 构建产物内联在 `miniprogram/utils/vendor/workbuddy-cloud-sdk.js`（2026-10-17 起，无需「构建 npm」/npm install） |
+| `packOptions.ignore` | ✅ 已排除 package*.json / node_modules / dist（`scripts/pack-rules.js` 单一来源，check-pack-rules 校验无漂移） |
+| 云 SDK | ✅ 内联源码在 `miniprogram/utils/vendor/workbuddy-cloud-sdk.js`（2026-10-17 起，无需「构建 npm」/npm install；`miniprogram/` 下无 package.json / node_modules） |
 | 云环境配置 | ✅ `endpoint: mp-api.app.workbuddy.host`；应用 ID **不要在此写死**，以 `miniprogram/utils/cloud.js` 的 `publishableKey`（`wbpk_<appId>_…`）为准。2026-10-17 曾短暂切到另一个新建应用（未授权导致登录失败，已回退废弃），换应用后必须回到**新**应用上重跑一遍迁移与 rpc 核对，npm test 查不出来 |
-| 页面声明 | ✅ 3 页，单主包无分包 |
+| 基础表 DDL | ✅ `migrations/000-base-tables.sql` 含 4 张基础表（profiles/records/rooms/room_seats）+ RLS；换新应用必须**最先**执行 000 → 001 → 002 |
+| 页面声明 | ✅ 5 页（index / table / profile / replay / puzzle），单主包无分包 |
 
 ## 一之二、换云端应用：必做的四件事 ⚠️
 
@@ -26,8 +26,8 @@
 | # | 必做 | 说明 |
 |---|---|---|
 | 1 | **在哪个设备建的应用，就在哪个设备授权** | 应用只注册在创建它的工作区。本机 `cloud_service inspect` 列出的是 `2qkKI2ZGSh13zUKRFfD8Cm` 与 `tW8FJoIcEfNHOzCRKUX7sV`，2026-10-17 那个新建应用**不在其中** → 本机 `activate/reuse` 直接 `reuse_not_found`，管不了它，授权只能回原设备做 |
-| 2 | 重跑数据库迁移与 rpc 核对 | 新库是空的。`migrations/*.sql` 要重跑，再用 `scripts/check-cloud-migration.js --sql` 的 SQL 验一遍。npm test **查不出这个**（测试 mock 掉 cloud 层） |
-| 3 | 等平台下发新应用的隐私清单 | `.wbapp_<appId>.privacy.json` 按应用下发且被 gitignore 排除，短期内缺失属正常，测试只告警不判失败 |
+| 2 | 按 000→001→002 顺序重跑数据库迁移 | 新库是空的。`migrations/000-base-tables.sql` 先建 4 张基础表（profiles/records/rooms/room_seats）+ RLS，再跑 001（房卡 4 rpc + 列权限收口）、002（房间保留 5 rpc）。跑完用 `scripts/check-cloud-migration.js --sql` 的 SQL 验一遍。npm test **查不出这个**（测试 mock 掉 cloud 层） |
+| 3 | 等平台下发新应用的隐私清单 | `.wbapp_<appId>.privacy.json` 按应用下发且被 gitignore 排除（仓库内有 `tests/fixtures/privacy.json` 基准夹具，比对永远对着夹具跑，本机真实清单只做环境提示） |
 | 4 | 真机登录自测一次 | 数据库全绿 ≠ 能登录。授权缺失只在真机第一次登录时暴露 |
 
 排查登录类报错时，先看 `miniprogram/utils/auth.js` 的日志：失败时会打出
@@ -38,7 +38,7 @@
 ```
 node scripts/check-pack-rules.js   →  全部通过：17 项断言 ✓
 node scripts/check-wxml.js         →  WXML 静态检查全部通过：10 项断言 ✓（5 个文件）
-npm test                           →  12 个套件全部通过（2547 项断言）
+npm test                           →  12 个套件全部通过（2580 项断言）
 cmp core/poker-core.js miniprogram/core/poker-core.js   →  引擎双副本一致 ✓
 ```
 

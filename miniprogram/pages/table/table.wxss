@@ -1069,10 +1069,13 @@
 .switch .knob {
   position: absolute; width: calc(3.4 * var(--uh)); height: calc(3.4 * var(--uh));
   border-radius: 50%; background: #fff; top: calc(0.4 * var(--uh)); left: calc(0.4 * var(--uh));
-  transition: left .2s;
+  transition: transform .2s;
 }
 .switch.on { background: linear-gradient(145deg, #2f9e6e, #1d6b4a); }
-.switch.on .knob { left: calc(3.4 * var(--uh)); }
+/* 开关走 transform 平移而非 left 动画：left 是布局属性，动画会触发布局重排
+   （重排红线：牌桌动画只用 transform/opacity）。knob 宽 3.4uh、左内边距 0.4uh，
+   开启时需从 left 0.4uh 平移到 3.4uh，位移量 = 3uh。 */
+.switch.on .knob { transform: translateX(calc(3 * var(--uh))); }
 
 .summary-dialog {
   width: 640rpx; max-height: calc(86 * var(--uh));

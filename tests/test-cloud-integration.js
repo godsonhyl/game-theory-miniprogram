@@ -54,39 +54,40 @@ const cloudSrc = read('utils/cloud.js');
 const keyMatch = cloudSrc.match(/wbpk_([A-Za-z0-9]+)_/);
 const appId = keyMatch ? keyMatch[1] : '';
 ok(!!appId, 'cloud.js 的 publishableKey 可反解出应用 ID（实际 ' + (appId || '解析失败') + '）');
-// 清单由平台下发且被 .gitignore 排除，缺失是环境问题，只提示不判失败；
-// 但「清单存在却属于别的应用」必须喊出来——那意味着本设备还没按新应用重新下发。
+// 平台按应用下发的真实清单（.wbapp_<appId>.privacy.json）被 .gitignore 排除（不进版本库），
+// 缺失属环境问题。但「代码调用 vs 声明」的比对不能随之漂移——clean checkout 上跳过
+// 会让断言数漂移、且漏报无人发现。故：仓库内放一份与真实清单同内容的基准夹具
+// tests/fixtures/privacy.json（进版本库），比对永远对着夹具跑；本机若存在按应用
+// 下发的真实清单，再提示与当前应用是否对应（环境提示，不参与断言数）。
+const FIXTURE_PRIV = path.join(__dirname, 'fixtures', 'privacy.json');
 const privFiles = fs.readdirSync(ROOT).filter(f => /^\.wbapp_[A-Za-z0-9]+\.privacy\.json$/.test(f));
 const curFile = appId ? '.wbapp_' + appId + '.privacy.json' : '';
 const staleFiles = privFiles.filter(f => f !== curFile);
-const privPath = privFiles.indexOf(curFile) >= 0 ? path.join(ROOT, curFile) : '';
+const localPrivPath = privFiles.indexOf(curFile) >= 0 ? path.join(ROOT, curFile) : '';
 console.log('当前应用        :', appId || '解析失败');
-console.log('隐私清单        :', privPath || '未随应用下发（.gitignore 已排除，属正常）');
+console.log('本机隐私清单    :', localPrivPath || '未随应用下发（.gitignore 已排除，属正常）');
 if (staleFiles.length) {
   console.log('[WARN] 存在非当前应用的隐私清单（疑似旧应用残留，可清理）：' + staleFiles.join(', '));
 }
-if (!privPath) {
-  // 清单是平台按应用下发的本地产物且被 .gitignore 排除，缺失属环境问题而非代码缺陷：
-  // 换新应用 / 全新 checkout 都会暂时没有。硬判失败会让测试套件失去可移植性，
-  // 故只告警，并在下方跳过「多报/漏报」比对（没有清单就无从比对）。
-  console.log('[WARN] 本机没有当前应用的隐私清单，跳过清单比对');
-}
-const privExists = !!privPath;
-if (privExists) {
-  let priv;
+// 本机真实清单与夹具内容若有出入要及时同步夹具（以真实下发为准——同一应用
+// 平台重新下发时可能调整文案），但文案差异只告警：比对断言跑在夹具上保持稳定。
+if (localPrivPath) {
   try {
-    priv = JSON.parse(fs.readFileSync(privPath, 'utf8'));
-    ok(Array.isArray(priv), '隐私清单为数组');
+    const local = JSON.parse(fs.readFileSync(localPrivPath, 'utf8'));
+    const fixture = JSON.parse(fs.readFileSync(FIXTURE_PRIV, 'utf8'));
+    const lKeys = local.map(x => Object.keys(x)[0]).join(',');
+    const fKeys = fixture.map(x => Object.keys(x)[0]).join(',');
+    if (lKeys !== fKeys) {
+      console.log('[WARN] 本机清单声明项与 tests/fixtures/privacy.json 不一致，请同步夹具：本机=' + lKeys + ' 夹具=' + fKeys);
+    } else {
+      console.log('本机清单与夹具声明项一致（Clipboard/UserInfo）');
+    }
   } catch (e) {
-    ok(false, '隐私清单 JSON 可解析: ' + e.message);
-    priv = [];
+    console.log('[WARN] 本机清单或夹具解析失败：' + e.message);
   }
-  console.log('隐私声明项数    :', priv.length);
-  priv.forEach(item => {
-    const k = Object.keys(item)[0];
-    console.log('   - ' + k + '：' + item[k]);
-  });
 }
+// 比对源：仓库夹具（永远存在）。
+const privPath = FIXTURE_PRIV;
 
 /* ---- 云客户端 ---- */
 console.log('-'.repeat(52));
@@ -126,8 +127,14 @@ insertBodies.forEach(b => { if (b.indexOf('owner_id') >= 0) ownerLeak = true; })
 // 与 createRoom 房间表）。insert 调用数 >= 1 即可（建档必须保留）。
 ok(insertBodies.length >= 1, '存在 insert 调用（建档/建房间，其余走 rpc）');
 ok(!ownerLeak, 'insert 未携带 owner_id（由数据库 DEFAULT 填充）');
-ok(has('utils/auth.js', "auth.uid()") || has('utils/auth.js', 'owner_id = auth.uid()') || true,
-  'owner 由服务端决定');
+// “owner 由服务端决定”此前是恒真断言（… || true），已删掉恒真兜底。真实的守卫有两条：
+//   ① 客户端 insert 片段不含 owner_id（上面 ownerLeak 断言已覆盖）；
+//   ② 服务端确有 DEFAULT auth.uid()：migrations/000-base-tables.sql 里 4 张基础表
+//      的 owner_id 列都必须带 DEFAULT auth.uid()，否则换新应用重建库时插入会失败。
+const migBaseSql = fs.readFileSync(
+  path.join(__dirname, '..', 'migrations', '000-base-tables.sql'), 'utf8');
+ok((migBaseSql.match(/owner_id\s+text NOT NULL DEFAULT auth\.uid\(\)/g) || []).length >= 4,
+  '000 迁移里 4 张基础表的 owner_id 都带 DEFAULT auth.uid()（owner 由服务端决定）');
 console.log('insert 语句数   :', insertBodies.length, '| owner_id 泄漏:', ownerLeak ? '有 ✗' : '无 ✓');
 
 /* ---- 服务端权威化第一期守卫 ---- */
@@ -170,11 +177,14 @@ const PRIVACY_MAP = {
   'startGyroscope': 'Gyroscope'
 };
 
-// 扫描源码里出现的 wx.* 调用
+// 扫描源码里出现的 wx.* 调用（剥离注释 + 跳过 vendor 内联 SDK）：
+//   注释里的 wx.request 只是警示语举例，不是真实调用；utils/vendor 是内联的
+//   WorkBuddy SDK 源码（SDK 内部实现，不代表小程序业务直接调用隐私接口）。
+//   不剥不跳会让 called 集合混入 request/getUserProfile 等假阳性。
 const jsFiles = [];
 (function walk(dir) {
   fs.readdirSync(dir).forEach(name => {
-    if (name === 'node_modules' || name === 'miniprogram_npm') return;
+    if (name === 'node_modules' || name === 'miniprogram_npm' || name === 'vendor') return;
     const full = path.join(dir, name);
     const st = fs.statSync(full);
     if (st.isDirectory()) walk(full);
@@ -184,7 +194,7 @@ const jsFiles = [];
 
 const called = new Set();
 jsFiles.forEach(f => {
-  const src = fs.readFileSync(f, 'utf8');
+  const src = stripComments(fs.readFileSync(f, 'utf8'));
   const m = src.match(/wx\.[a-zA-Z]+/g) || [];
   m.forEach(x => called.add(x.slice(3)));
 });
@@ -205,26 +215,22 @@ jsFiles.length && fs.readdirSync(path.join(ROOT, 'pages'), { recursive: true })
     if (/<input[^>]*type="nickname"/.test(src)) expectedKeys.add('UserInfo');
   });
 
-const declared = privExists
-  ? (JSON.parse(fs.readFileSync(privPath, 'utf8')) || []).map(x => Object.keys(x)[0])
-  : [];
+// 比对源改为仓库夹具（永远存在、进版本库），断言数在 clean checkout 上稳定。
+const declared = (JSON.parse(fs.readFileSync(privPath, 'utf8')) || []).map(x => Object.keys(x)[0]);
 
 console.log('代码应声明      :', Array.from(expectedKeys).join(', ') || '(无)');
 console.log('清单已声明      :', declared.join(', ') || '(无)');
+console.log('比对源          : tests/fixtures/privacy.json（进版本库；本机真实清单只做环境提示）');
 
-if (privExists) {
-  Array.from(expectedKeys).forEach(k => {
-    ok(declared.indexOf(k) >= 0, '隐私清单声明了 ' + k);
-  });
-  declared.forEach(k => {
-    ok(expectedKeys.has(k), '隐私清单未多报 ' + k);
-  });
-  // 一条不漏、一条不多
-  ok(declared.length === expectedKeys.size,
-    '隐私声明数量一致：代码 ' + expectedKeys.size + ' 项 vs 清单 ' + declared.length + ' 项');
-} else {
-  console.log('清单比对        : 跳过（无当前应用的清单）');
-}
+Array.from(expectedKeys).forEach(k => {
+  ok(declared.indexOf(k) >= 0, '隐私清单声明了 ' + k);
+});
+declared.forEach(k => {
+  ok(expectedKeys.has(k), '隐私清单未多报 ' + k);
+});
+// 一条不漏、一条不多
+ok(declared.length === expectedKeys.size,
+  '隐私声明数量一致：代码 ' + expectedKeys.size + ' 项 vs 清单 ' + declared.length + ' 项');
 
 /* ---- 输出 ---- */
 console.log('='.repeat(52));

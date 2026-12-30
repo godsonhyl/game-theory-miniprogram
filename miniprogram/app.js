@@ -30,9 +30,9 @@ App({
     }
   },
 
-  /** 房卡扣减（转发到 auth，内部有乐观锁） */
-  async consumeRoomCard(count) {
-    const res = await auth.consumeRoomCard(count || 1);
+  /** 房卡扣减（转发到 auth，rpc 事务内余额校验 + 扣减 + 流水，token 幂等） */
+  async consumeRoomCard(count, token) {
+    const res = await auth.consumeRoomCard(count || 1, token);
     if (res.ok) this.globalData.profile = { ...this.globalData.profile, room_cards: res.roomCards };
     return res;
   }

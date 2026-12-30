@@ -7,7 +7,7 @@
  *   3. 上传前体积复核
  *
  * 用法：node pack.js
- * 产物：dist/texas-holdem-miniprogram-0.1.0.zip
+ * 产物：dist/game-theory-miniprogram-0.1.0.zip
  *
  * 实现说明：自实现 zip 写入（zlib deflateRaw + CRC32），
  * 不依赖系统 tar / 第三方压缩库，避免 Windows 下的 execSync EBUSY 问题。
@@ -24,8 +24,9 @@ const ZIP_NAME = `game-theory-miniprogram-${VERSION}.zip`;
 
 // 排除清单单一来源：scripts/pack-rules.js（pack.js / upload.js /
 // project.config.json 三处共用，check-pack-rules.js 校验无漂移）。
-// 注意：node_modules 与 package.json 也不进包 —— 微信「构建 npm」时
-// 依赖会被编译进 miniprogram_npm/（编译产物保留在包里，云 SDK 运行时靠它解析）。
+// miniprogram/ 下无 package.json / node_modules（2026-10-17 30fe664 已移除
+// 「npm 依赖 + 构建 npm」形态）：云 SDK 以内联源码方式放在
+// miniprogram/utils/vendor/，clone 即可上传，无需「构建 npm」步骤。
 const EXCLUDE_RULES = RULES;
 
 /* ============================================================

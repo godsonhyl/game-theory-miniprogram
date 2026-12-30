@@ -1263,13 +1263,20 @@ while (guard++ < 400) {
       ok(dataStore.myStack === stackBeforeAllin && dataStore.raiseAllIn === true,
         '确认态下筹码未变（' + stackBeforeAllin + '），未真正全下');
       pageCtx.clearAllinTimer();               // 停掉自动复位计时器，避免影响后续断言
-      pageCtx.doAct = (function (orig) {       // 桩掉真正提交，只看是否走到提交分支
-        return function (action) { this._lastAct = action; };
-      })(pageCtx.doAct);
-      pageCtx.onRaise();                       // 第二次点击
-      ok(pageCtx._lastAct === 'allin',
-        '再次点击才真正全下（走到 doAct("allin")），实际 ' + pageCtx._lastAct);
-      ok(dataStore.allinConfirm === false, '提交后确认态复位');
+      // 桩掉真正提交，只看是否走到提交分支；用 try/finally 还原——后续阶段六/九/P1
+      // 行为块虽然走 cfg.doAct.call(pageCtx,...) 不受影响，但桩残留会让任何后续
+      // （含未来新增用例）直接调 pageCtx.doAct 的路径静默变成「只记录不提交」。
+      const origDoAct = pageCtx.doAct;
+      try {
+        pageCtx.doAct = function (action) { this._lastAct = action; };
+        pageCtx.onRaise();                     // 第二次点击
+        ok(pageCtx._lastAct === 'allin',
+          '再次点击才真正全下（走到 doAct("allin")），实际 ' + pageCtx._lastAct);
+        ok(dataStore.allinConfirm === false, '提交后确认态复位');
+      } finally {
+        pageCtx.doAct = origDoAct;
+        delete pageCtx._lastAct;
+      }
     }
 
     // 越界保护：+ 不越过上限（全下额常是零头，不能被抬高一档）
@@ -5096,7 +5103,8 @@ while (guard++ < 400) {
     // 阶段九：街桶优先 → 纹理桶 → 聚合兜底
     ok(/const s = this\._postByStreet\[game\.street\]/.test(tableSrc),
       'scheduleAI 取当前街桶 _postByStreet[game.street]');
-    ok(/nStreet >= 1/.test(tableSrc), '街桶有样本优先用街桶（nStreet≥1）');
+    ok(/nStreet >= nTex/.test(tableSrc) && /nStreet >= 1/.test(tableSrc),
+      '街桶按样本量择优（nStreet>=nTex 且 >=1——P5 修复：不再让 1 条街样本盖过 8 条纹理样本）');
     ok(/s\.fold \/ nStreet/.test(tableSrc), '街桶弃牌率观测值 s.fold/nStreet');
     ok(/s\.raise \/ nStreet/.test(tableSrc), '街桶加注率观测值 s.raise/nStreet');
     ok(/const b = this\._postByTexture\[tex\]/.test(tableSrc),
@@ -5108,6 +5116,11 @@ while (guard++ < 400) {
       '弃牌率按样本量向中性基线 0.5 收缩（先验当量 4）');
     ok(/_shrinkPostSignal\(obsAggro, nUsed, 0\.25, 4\)/.test(tableSrc),
       '加注率按样本量向中性基线 0.25 收缩（先验当量 4）');
+    // P4 修复（2026-12-30）：aggro 注入加样本门槛 nUsed>=3——shrink 的先验 K=4 挡不住
+    // 「1 条 raise 样本」：n=1 收缩到 0.40，仍越过引擎 >0.35 的高侵略阈值，一次
+    // 加注就被当侵略型玩家反制。样本 >=3 才注入 aggro（fold 不受影响）。
+    ok(/opponentAggro = nUsed >= 3/.test(tableSrc),
+      'aggro 注入有 <3 样本门槛（P4：1 条加注样本收缩后 0.40 仍越引擎阈值，不注入）');
     ok(/nAll >= 3/.test(tableSrc), '当前纹理桶空时回退两桶聚合兜底（nAll≥3）');
     ok(/gAll\.fold \+ wAll\.fold/.test(tableSrc), '兜底聚合弃牌率 = 两桶 fold 合计');
     ok(/gAll\.raise \+ wAll\.raise/.test(tableSrc), '兜底聚合加注率 = 两桶 raise 合计');
@@ -5804,6 +5817,99 @@ while (guard++ < 400) {
       ok(pageCtx._postByTexture.dry.call === 1 && pageCtx._postByTexture.wet.call === 0,
         '★ 同一动作并行计入纹理桶 dry（flop 2♠7♠K♣ dry），wet 桶为空，实际 ' +
         JSON.stringify(pageCtx._postByTexture));
+
+      /* P4/P5（2026-12-30 行为级）：scheduleAI 的取桶与注入门槛。
+       * P5：街桶 1 条样本不得盖过纹理桶 3 条——择桶判据是样本量而非固定优先级。
+       * P4：注入 aggro 要求 nUsed>=3——1 条 raise 样本（n=1 收缩后 0.40 仍越过引擎
+       * >0.35 高侵略阈值）不得触发高侵略反制；fold 的注入不受该门槛。
+       * 造局：翻后的取桶/注入逻辑整段在 `level==='expert' && _humanVpipHands>=3`
+       * 门控内，故必须给足 3 手样本才能走进该分支（_humanVpipCount 取个普通值，
+       * humanVpip=1/3，让 aiStyle 调整也合法执行）。桩 P.aiDecide 捕获 ctx。 */
+      const origAiDecide = P.aiDecide;
+      let lastCtx = null;
+      P.aiDecide = (ctx) => { lastCtx = ctx; return { action: 'call' }; };
+      try {
+        pageCtx.level = 'expert';
+        pageCtx._humanVpipHands = 3; pageCtx._humanVpipCount = 1;   // 过门控进翻后取桶分支
+        // P5：街桶(flop) 1 条 vs 纹理桶(dry) 3 条 → 择纹理桶
+        pageCtx._postByTexture = {
+          dry: { fold: 0, call: 2, raise: 1 },
+          wet: { fold: 0, call: 0, raise: 0 }
+        };
+        pageCtx._postByStreet = {
+          flop: { fold: 0, call: 1, raise: 0 },
+          turn: { fold: 0, call: 0, raise: 0 },
+          river: { fold: 0, call: 0, raise: 0 }
+        };
+        gSt.board.length = 0;
+        [P.cardId(0, 0), P.cardId(5, 0), P.cardId(11, 1)].forEach(c => gSt.board.push(c));
+        gSt.deck = [turnCard];
+        gSt.street = P.STREET.FLOP;
+        gSt.result = null;
+        gSt.currentBet = 20; gSt.minRaise = 20;
+        gSt.actionSeat = oppSt.seat;                      // 轮到 bot → scheduleAI 决策
+        pageCtx.scheduleAI = prevScheduleAI;              // 恢复真 scheduleAI
+        pageCtx.scheduleAI();
+        // scheduleAI 内部用 setTimeout(delay) 异步决策（620~1140ms，强牌/诈唬马脚
+        // 可到 ~1400ms），aiDecide 在回调里才被调用——同步调完 lastCtx 仍为 null。
+        // 等足够久让回调落地再断言 ctx。
+        await new Promise(r => setTimeout(r, 1600));
+        ok(!!lastCtx, 'P4/P5 前置：捕获到 aiDecide ctx');
+        if (lastCtx) {
+          // 纹理桶被选中：fold 观测 = 0/3 → 收缩值 0.5−0.5*(3/7)=0.2857（唯一指纹，
+          // 街桶若被误选则 fold=0/1 → 0.4，可区分）
+          ok(Math.abs(lastCtx.opponentFoldFreq - (0.5 - 0.5 * 3 / 7)) < 1e-6,
+            '★ P5：街桶 1 条 < 纹理桶 3 条 → 择纹理桶（foldFreq=' +
+            lastCtx.opponentFoldFreq.toFixed(4) + ' ≈ 0.2857，dry 3 样本收缩值）');
+          // P4：nUsed=3 恰过门槛 → aggro 注入（dry raise 1/3 → obsAggro=1/3，
+          // 收缩 0.25+(1/3-0.25)*(3/7)=0.2857——与 fold 的 0.2857 数值巧合同值但
+          // 来源不同：fold 是 obsFold=0 向 0.5 收缩、aggro 是 obsAggro=1/3 向 0.25 收缩）
+          ok(lastCtx.opponentAggro !== null && Math.abs(lastCtx.opponentAggro - (0.25 + (1 / 3 - 0.25) * 3 / 7)) < 1e-6,
+            '★ P4：nUsed=3 过样本门槛 → aggro 注入收缩值 ' +
+            (lastCtx.opponentAggro && lastCtx.opponentAggro.toFixed(4)) + '（≈0.2857，obsAggro=1/3 向 0.25 收缩）');
+
+          // P4 反例：nUsed=1（只有街桶 1 条 raise 样本）→ aggro 不注入（null），fold 照常注入。
+          // ⚠️ 上一轮 scheduleAI 的 aiDecide 桩返回 {action:'call'} 后会真调 game.act
+          // 推进 street/actionSeat，第二轮 scheduleAI 在新局面下会提前 return（legal 为
+          // null 或 seat 已变）——故必须重置到「轮到 oppSt 在 flop 面对下注」的同一局面
+          // 再 scheduleAI，只改桶内容验证门槛差异。
+          pageCtx._postByTexture = {
+            dry: { fold: 0, call: 0, raise: 0 },
+            wet: { fold: 0, call: 0, raise: 0 }
+          };
+          pageCtx._postByStreet = {
+            flop: { fold: 0, call: 0, raise: 1 },
+            turn: { fold: 0, call: 0, raise: 0 },
+            river: { fold: 0, call: 0, raise: 0 }
+          };
+          // 复位到与第一轮相同的 flop 确定性局面（轮到 oppSt、面对 20 下注）
+          gSt.players.forEach(p => { p.folded = false; p.allIn = false; p.sittingOut = false; p.actedBet = null; });
+          gSt.board.length = 0;
+          [P.cardId(0, 0), P.cardId(5, 0), P.cardId(11, 1)].forEach(c => gSt.board.push(c));
+          gSt.deck = [turnCard];
+          gSt.street = P.STREET.FLOP;
+          gSt.result = null;
+          gSt.currentBet = 20; gSt.minRaise = 20;
+          gSt.actionSeat = oppSt.seat;
+          meSt.bet = 0; meSt.actedBet = null; meSt.stack = 1000; meSt.canRaise = true;
+          oppSt.bet = 20; oppSt.actedBet = 20; oppSt.stack = 1000; oppSt.canRaise = true;
+          lastCtx = null;
+          pageCtx.scheduleAI();
+          await new Promise(r => setTimeout(r, 1600));    // 等 setTimeout 异步决策回调落地
+          ok(!!lastCtx && lastCtx.opponentAggro === null,
+            '★ P4：仅 1 条街桶样本 → aggro 不注入（null，防一次加注收缩后 0.40 越引擎阈值被当侵略型），实际 ' +
+            JSON.stringify(lastCtx && lastCtx.opponentAggro));
+          ok(!!lastCtx && lastCtx.opponentFoldFreq !== null &&
+             Math.abs(lastCtx.opponentFoldFreq - 0.4) < 1e-6,
+            'P4：同局面 fold 照常注入（街桶 nUsed=1 → obsFold=0 收缩值 0.4；fold 不受 aggro 门槛限制），实际 ' +
+            JSON.stringify(lastCtx && lastCtx.opponentFoldFreq));
+        }
+        pageCtx.scheduleAI = () => {};                     // 再桩掉，避免后续 AI 自动行动
+        pageCtx._humanVpipHands = 0; pageCtx._humanVpipCount = 0;   // 还原，防影响后续块
+      } finally {
+        P.aiDecide = origAiDecide;
+        pageCtx.level = 'advanced';                        // 还原 level，防影响后续块
+      }
     }
     pageCtx.scheduleAI = prevScheduleAI;
     pageCtx.startTimer = prevStartTimer;
@@ -5874,6 +5980,41 @@ while (guard++ < 400) {
           '★ P2：对手卡风格条=实际决策 style p.style（expert 缩放 aggro=' + pAggroPct +
           '%，基础档案 ' + basePct + '%），实际 ' + (card && card.styleBars[0] && card.styleBars[0].pct));
       }
+
+      // P6（2026-12-30）：SNG HUD 的 VPIP 显示不再是「--」——统计门控已含 sng，
+      // myVpipPct 的计算/setData 门控也必须同口径，否则 SNG 高手场「反制在算、
+      // 显示还是 --」。样本 >=5 手时显示百分比；此处先塞满 5 手再 render 验证。
+      pageCtx._humanVpipHands = 6; pageCtx._humanVpipCount = 3;   // VPIP 50%
+      pageCtx.render();
+      ok(dataStore.myVpipPct === '50',
+        '★ P6：SNG 场 _humanVpipHands>=5 时 HUD 显示 VPIP=50%（旧门控只认 ai 会给 --/空），实际 ' + JSON.stringify(dataStore.myVpipPct));
+      pageCtx._humanVpipHands = 2; pageCtx._humanVpipCount = 1;    // 样本不足
+      pageCtx.render();
+      ok(dataStore.myVpipPct === '--',
+        'P6：SNG 场样本 <5 手显示「--」（VPIP 1~2 手方差没意义），实际 ' + JSON.stringify(dataStore.myVpipPct));
+      pageCtx._humanVpipHands = 0; pageCtx._humanVpipCount = 0;    // 还原，防影响后续块
+
+      // P7（2026-12-30）：restartGame 复位读人统计——「再来一局」= 全新对局，
+      // 上一整局的 VPIP/翻后桶不该带进新一局（旧实现只在 onLoad 初始化这些字段，
+      // SNG「再来一局」后反制还在吃旧样本）。
+      // 行为验证：先污染统计（8 手 2 次 → VPIP 25%）→ render 落到 HUD →
+      // restartGame → initGame→startHand 内的 render 必须画出复位后的 '--'
+      // （统计归零，样本 <5 也显示 '--'——两步同验「复位」与「HUD 跟上」）。
+      pageCtx._humanVpipHands = 8; pageCtx._humanVpipCount = 2; pageCtx._humanActedThisHand = true;
+      pageCtx._postByTexture.dry.call = 3; pageCtx._postByStreet.flop.raise = 2;
+      pageCtx.render();
+      ok(dataStore.myVpipPct === '25',
+        'P7 前置：污染统计后 HUD 显示 VPIP=25%，实际 ' + JSON.stringify(dataStore.myVpipPct));
+      pageCtx.restartGame();
+      ok(pageCtx._humanVpipHands === 0 && pageCtx._humanVpipCount === 0 && pageCtx._humanActedThisHand === false,
+        '★ P7：restartGame 复位 VPIP 统计（hands/count/acted 归零），实际 ' +
+        pageCtx._humanVpipHands + '/' + pageCtx._humanVpipCount + '/' + pageCtx._humanActedThisHand);
+      ok(pageCtx._postByTexture.dry.call === 0 && pageCtx._postByStreet.flop.raise === 0,
+        '★ P7：restartGame 复位翻后两桶（纹理桶/街桶全部归零），实际 ' +
+        JSON.stringify(pageCtx._postByTexture) + ' / ' + JSON.stringify(pageCtx._postByStreet));
+      ok(dataStore.myVpipPct === '--',
+        '★ P7：restartGame 后 HUD 画复位态「--」（首帧 render 未被指纹吞掉），实际 ' +
+        JSON.stringify(dataStore.myVpipPct));
     }
     pageCtx.scheduleAI = prevScheduleAI;
     pageCtx.startTimer = prevStartTimer;

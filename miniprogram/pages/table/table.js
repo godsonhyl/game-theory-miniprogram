@@ -3235,6 +3235,24 @@ Page({
       this._sngEnding = false;   // 复位终局幂等位：不复位则第二局的 endGame 在入口早退，整局无结算/无存档
       if (players.length) this.sngNextPlace = players.length;
     }
+    // 读人统计同样复位（P 全量 review 2026-12-30）：字段本义是「本局会话的滚动
+    // 样本」，但「再来一局」= 全新对局——沿用上一整局的 VPIP/翻后桶会把已不再
+    // 适用的对手画像带进新一局（尤其 SNG 名次清零后筹码重置、打法风格通常也变）。
+    // 只在 ai/sng（统计本来就只在这两模式累计）复位，好友房 remoteMode 在函数入口
+    // 已提前返回，这里实际覆盖不到，判 mode 只是保持口径显式。onLoad 里的初始化
+    // 注释说明了字段语义，此处同口径复位。
+    if (this.mode === 'ai' || this.mode === 'sng') {
+      this._humanVpipHands = 0;
+      this._humanVpipCount = 0;
+      this._humanActedThisHand = false;
+      this._postByTexture = { dry: { fold: 0, call: 0, raise: 0 }, wet: { fold: 0, call: 0, raise: 0 } };
+      this._postByStreet = {
+        flop: { fold: 0, call: 0, raise: 0 },
+        turn: { fold: 0, call: 0, raise: 0 },
+        river: { fold: 0, call: 0, raise: 0 }
+      };
+      this._lastRenderFp = null;   // 复位统计字段后指纹必须失效（v 段已变），否则首帧被跳过
+    }
     this.setData({ summary: null, timeUp: false, clockPendingEnd: false });
     this.pendingTimeUp = false;
     this.initGame(players);   // startHand 内部会清理就绪状态
@@ -3876,9 +3894,11 @@ Page({
         // 不进指纹则设置切换或筹码归零瞬间的 mytip 切换会被跳过分支吞掉
         (this.mode === 'ai' && this.aiUnlimited) ? 'u' : '',
         (this.mode === 'ai' && !this.aiUnlimited && mePre && mePre.stack <= 0) ? 'b' : '',
-        // P1-7：我的 VPIP 显示随每手边界更新（手数变 → 百分比变）。仅 AI 局
+        // P1-7：我的 VPIP 显示随每手边界更新（手数变 → 百分比变）。仅 AI/SNG 局
         // 入指纹——好友/匹配对局计算会泄露对手读人细节到 HUD（社交禁忌）。
-        (this.mode === 'ai' ? 'v' + this._humanVpipHands + ':' + this._humanVpipCount : '')
+        // 门控与统计/反制同口径（ai||sng，见 doAct/startHand），SNG 高手场
+        // 同样在读人反制，HUD 也应显示，否则「反制在算、显示却是 --」口径割裂。
+        ((this.mode === 'ai' || this.mode === 'sng') ? 'v' + this._humanVpipHands + ':' + this._humanVpipCount : '')
       ].join('#');
       if (this._lastRenderFp === fp) {
         this._renderTail();
@@ -4128,11 +4148,12 @@ Page({
       const myAIBusted = this.mode === 'ai' && !this.aiUnlimited && !!meP && meP.stack <= 0;
       const aiUnlimitedTip = this.mode === 'ai' && this.aiUnlimited && (readyPhase || !!result) && !myAIBusted;
 
-      // P1-7 HUD：我的 VPIP 小字。AI 桌都显示（守卫已放宽——统计与反制同口径，
+      // P1-7 HUD：我的 VPIP 小字。AI 桌与 SNG 桌都显示（统计/反制门控同为
+      // ai||sng，HUD 与之同口径——SNG 高手场有读人反制，显示不该是「--」；
       // 反制仍是 expert 专属）。样本<5 手显示「--」（VPIP 1~2 手的方差没意义，
       // 反而误导）。字符串派生自纯实例字段：_humanVpipHands/_humanVpipCount
-      // 在第 startHand 边界累加、doAct 时累可自愿入池计数。指纹段见下。
-      const myVpipPct = (this.mode === 'ai' && this._humanVpipHands >= 5)
+      // 在第 startHand 边界累加、doAct 时累可自愿入池计数。指纹段见上。
+      const myVpipPct = ((this.mode === 'ai' || this.mode === 'sng') && this._humanVpipHands >= 5)
         ? String(Math.round(this._humanVpipCount / this._humanVpipHands * 100))
         : '--';
 
@@ -4336,8 +4357,8 @@ Page({
         // P0-1：AI 桌输光/练习模式提示（已入指纹，见上）
         myAIBusted: myAIBusted,
         aiUnlimitedTip: aiUnlimitedTip,
-        // P1-7：底部我的筹码区下的 VPIP 小字（已入指纹，见上）
-        myVpipPct: (this.mode === 'ai') ? myVpipPct : ''
+        // P1-7：底部我的筹码区下的 VPIP 小字（已入指纹，见上）。ai||sng 同统计口径。
+        myVpipPct: (this.mode === 'ai' || this.mode === 'sng') ? myVpipPct : ''
       });
       // 主 setData 成功 → 现在置位指纹。异常帧（走下面 catch）不更新 _lastRenderFp，
       // 下一帧同势 render 会重试，降级态不致卡死。
@@ -6074,9 +6095,14 @@ Page({
           // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。
           opponentTendency = humanVpip;
           // 阶段六/七/九：取桶优先级——当前街桶(flop/turn/river) → 当前纹理桶(dry/wet) →
-          // 两桶聚合兜底。街桶有样本即用街桶（街特异性最强）；不足回退纹理桶；再不足聚合。
+          // 两桶聚合兜底。街桶与纹理桶按「样本量优先」择大使用——固定优先用街桶会
+          // 跨越阶段六刚建的 dry/wet 隔离（P5 review 2026-12-30：街桶只有 1 条样本时
+          // 也无条件盖过已有 8 条的纹理桶，把「干燥面紧、湿润面松」的分层抹平）；
+          // 谁样本多信谁，同量级时街特异性强、街桶优先。都不足时聚合兜底。
           // 观测比例按样本量向中性基线收缩（_shrinkPostSignal），小样本弱信号、大样本趋近
-          // 观测值；都不足为 null。
+          // 观测值；都不足为 null。aggro 收缩后 <0.32 才传引擎（P4 review：shrink 不
+          // 改变「1 个 raise 就当高侵略性」的问题——先验 4 时 n=1 收缩到 0.40 仍越过
+          // 引擎 >0.35 高侵略阈值，故对 aggro 再加样本门槛，观测不足 3 条不注入）。
           const tex = P.boardTexture(game.board);
           const s = this._postByStreet[game.street];
           const nStreet = s ? s.fold + s.call + s.raise : 0;
@@ -6086,7 +6112,7 @@ Page({
           const wAll = this._postByTexture.wet;
           const nAll = gAll.fold + gAll.call + gAll.raise + wAll.fold + wAll.call + wAll.raise;
           let obsFold = null, obsAggro = null, nUsed = 0;
-          if (nStreet >= 1) {
+          if (nStreet >= nTex && nStreet >= 1) {
             obsFold = s.fold / nStreet; obsAggro = s.raise / nStreet; nUsed = nStreet;
           } else if (nTex >= 1) {
             obsFold = b.fold / nTex; obsAggro = b.raise / nTex; nUsed = nTex;
@@ -6096,7 +6122,12 @@ Page({
           }
           if (obsFold !== null) {
             opponentFoldFreq = this._shrinkPostSignal(obsFold, nUsed, 0.5, 4);
-            opponentAggro = this._shrinkPostSignal(obsAggro, nUsed, 0.25, 4);
+            // P4：aggro 单独门槛 nUsed>=3——n=1 的收缩值 0.40 仍越过引擎 >0.35 的
+            // 高侵略阈值（一次加注≠侵略型玩家），样本不足就不注入 aggro（fold 不
+            // 变——0.5 基线收缩后区间窄，小样本无实质危害）。
+            opponentAggro = nUsed >= 3
+              ? this._shrinkPostSignal(obsAggro, nUsed, 0.25, 4)
+              : null;
           }
         }
         const d = P.aiDecide({

@@ -91,6 +91,18 @@ ok(/CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?public\.poker_card_ledger/i.test(mig
 ok(/UNIQUE\s+INDEX[\s\S]*?poker_card_ledger[\s\S]*?\(\s*owner_id\s*,\s*token\s*\)/i.test(migText),
   '流水表有 (owner_id, token) 唯一键做幂等（同 token 重发不二次扣/发）');
 
+/* ---------- 6) 基础表 DDL 守卫（换新应用重跑的前提） ----------
+ * 001/002 的 9 个 rpc 全部引用 poker_profiles / poker_records / poker_rooms /
+ * poker_room_seats，但这些表的 CREATE TABLE 此前不在仓库里——换云端应用 =
+ * 换空库时对着新库跑 001/002 会直接报 relation does not exist。
+ * 守卫 000-base-tables.sql 存在且含 4 张基础表建表语句与 RLS。 */
+ok(migFiles.some(f => /000-base-tables/.test(f)),
+  'migrations/ 有 000-base-tables.sql（基础表 DDL，换新应用必须最先执行）');
+['poker_profiles', 'poker_records', 'poker_rooms', 'poker_room_seats'].forEach(t => {
+  const re = new RegExp('CREATE\\s+TABLE\\s+(IF\\s+NOT\\s+EXISTS\\s+)?public\\.' + t + '\\b');
+  ok(re.test(migText), '基础表 ' + t + ' 在 000 迁移里有 CREATE TABLE');
+});
+
 /* ---------- 输出 ---------- */
 const showSql = process.argv.includes('--sql');
 if (showSql) {

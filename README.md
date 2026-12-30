@@ -294,9 +294,11 @@ CREATE TABLE `record` (
 ### 5.4 登录与房卡
 
 房卡扣减**必须服务端完成**（规划）。**当前客户端实现**（`utils/auth.js`）：
-扣减走乐观锁（`.eq()` 条件更新），签到/对局奖励/战绩累计均已做客户端层
-并发收口（置标记先行 + 冲突重读重试）；但 total_hands 仍客户端自报、
-签到日期仍客户端时钟——完整事务化见 `docs/服务端化蓝图.md`，接支付前照单实施。
+房卡扣减/签到/对局奖励/战绩累计已全部走云端 rpc 事务（`poker_consume_room_card`
+按 `(owner_id, token)` 唯一键幂等，建房 token 用 `room.room_no`；签到日期由
+服务端 `current_date` 决定），`poker_profiles` 已收口为只可改 `nickname/avatar_url`；
+但 `total_hands` 的源头仍由客户端每手调用 `poker_record_hand` 推进（服务端只保
+事务原子、不验证这手是否真实）——完整改造见 `docs/服务端化蓝图.md`，接支付前照单实施。
 
 ---
 
@@ -389,7 +391,7 @@ python -m http.server 8899        # 或任意静态服务器
 # 跑引擎自测
 node tests/test-core.js           # 预期输出「全部通过：372 项断言 ✓」
 
-# 跑全量测试（npm test，12 个脚本，2547 项断言）
+# 跑全量测试（npm test，12 个脚本，2580 项断言）
 npm test                          # 不装微信开发者工具也能全过（mock wx/Page）
 ```
 

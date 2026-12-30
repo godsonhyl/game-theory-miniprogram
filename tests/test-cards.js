@@ -3,12 +3,27 @@
  *
  * 覆盖「房卡不足怎么办」这条路径：
  *  - 发放（每日领取 / 对局奖励）与扣减（创建房间）全部走 rpc（服务端权威化第一期）
- *  - 每日只能领一次（rpc 幂等：唯一约束 (owner_id, day)）；对局奖励按累计手数发放且有单次上限
+ *  - 每日只能领一次（rpc 幂等：唯一约束 (owner_id, token='daily:<日期>')）
+ *  - 对局奖励按累计手数发放且有单次上限，FOR UPDATE 抢占并发只发一批
  *  - 并发双领防护：rpc 在服务端事务内原子完成，客户端不再有「两段提交」中间态
  *  - 战绩累计统计：rpc 在同一函数内 insert 流水 + update 档案，并发不丢手
  *  - 扣卡幂等：同 token 重发不二次扣
- *  - 流水落表：poker_card_grants 有对应 kind 的记录
+ *  - 流水落表：poker_card_ledger 有对应 reason 的记录（delta/reason/token/balance_after）
  *  - 首页有可点的领卡入口（WXML 静态检查）
+ *
+ * ⚠️ 与真实 SQL 契约对齐（migrations/001-server-authoritative-cards.sql）：
+ *  - 表名是 poker_card_ledger（不是文档旧名 poker_card_grants），列模型也不同：
+ *      (id, owner_id, delta, reason, token, balance_after, created_at)
+ *    reason ∈ consume_room | daily | hand_bonus；正=发卡、负=扣卡；token 为幂等键。
+ *  - rpc 返回契约（关键：已领过 / 不够领仍是 ok:true,gained:0,reason，不是 ok:false）：
+ *      poker_claim_daily 重复 → {ok:true, gained:0, roomCards, reason:'今日已领取'}
+ *      poker_claim_daily 成功 → {ok:true, gained:2, roomCards}
+ *      poker_claim_hands 不足 → {ok:true, gained:0, roomCards, reason:'还差 N 手'}
+ *      poker_claim_hands 成功 → {ok:true, gained:n, roomCards}
+ *      poker_consume 不足 → {ok:false, reason:'房卡不足'}
+ *      poker_consume 幂等命中 → {ok:true, roomCards, reason:'幂等命中'}
+ *      poker_consume 成功 → {ok:true, roomCards}
+ *    首页 index.js 的领取 handler 据此改判 gained>0 而非 ok（避免给已领用户 toast「+0 张房卡」）。
  *
  * 用内存版 cloud.database + rpc 派发模拟云端表与 PostgreSQL 函数，避免依赖真实网络。
  */
@@ -39,15 +54,18 @@ global.wx = {
   removeStorageSync: () => {}
 };
 
-/* ---------- 内存版云端数据库 ---------- */
+/* ---------- 内存版云端数据库 ----------
+ * 列模型对齐 migrations/001-server-authoritative-cards.sql 的 poker_card_ledger：
+ *   (id bigserial, owner_id text, delta integer, reason text, token text, balance_after integer, created_at timestamptz)
+ */
 const store = {
   poker_profiles: [],
   poker_records: [],
   poker_rooms: [],
-  poker_card_grants: []      // 服务端权威化第一期：发放/扣减流水表
+  poker_card_ledger: []
 };
 let seq = 1;
-let grantSeq = 1;             // poker_card_grants 的 id 序列
+let ledgerSeq = 1;           // poker_card_ledger 的 id 序列
 
 const DEFAULTS = {
   poker_profiles: { room_cards: 12, total_hands: 0, total_wins: 0, total_net: 0, last_checkin: '', bonus_base: 0 },
@@ -57,7 +75,7 @@ const DEFAULTS = {
 const MOCK_UID = 'mock_uid';
 const CARD_RULES = { daily: 2, handsPerCard: 10, bonusCap: 5 };
 
-/** mock 服务端日期（与客户端 claimStatus 内联的 todayStr 同格式） */
+/** mock 服务端日期（与 SQL 的 current_date 同格式，YYYY-M-D 不补零也对得上文本比较） */
 function mockToday() {
   const d = new Date();
   const p = n => (n < 10 ? '0' : '') + n;
@@ -144,44 +162,47 @@ const makeQuery = table => {
   return q;
 };
 
-/* ---------- mock rpc 派发（模拟 4 个 PL/pgSQL SECURITY DEFINER 函数） ---------- */
+/* ---------- mock rpc 派发（模拟 4 个 PL/pgSQL SECURITY DEFINER 函数） ----------
+ * 严格对齐 migrations/001-server-authoritative-cards.sql 的返回契约（见文件头注释）。
+ */
 function getProfile() {
   return store.poker_profiles.find(r => r.owner_id === MOCK_UID) || null;
 }
 
 const rpcHandlers = {
   /**
-   * 签到：幂等键 (owner_id, day, kind='daily')，唯一约束冲突 = 今日已领
+   * 每日领卡：幂等键 token = 'daily:<current_date>'，唯一约束冲突 = 今日已领。
    * 服务端定 current_date，客户端不传敏感日期。
+   * 已领过返回 {ok:true, gained:0, reason:'今日已领取'}（注意 ok 仍为 true）。
    */
   poker_claim_daily(/* args */) {
-    const day = mockToday();       // 服务端 current_date
     const p = getProfile();
     if (!p) return { data: null, error: { message: '档案不存在' } };
 
-    // 幂等：检查流水是否已有 (owner_id, day, kind='daily')
-    const exists = store.poker_card_grants.some(
-      g => g.owner_id === MOCK_UID && g.kind === 'daily' && g.day === day
+    const token = 'daily:' + mockToday();
+    // 幂等：流水里已有 (owner_id, token) → 今日已领，返回 gained:0（ok 仍为 true）
+    const exists = store.poker_card_ledger.some(
+      g => g.owner_id === MOCK_UID && g.token === token
     );
     if (exists) {
-      return { data: { ok: false, reason: '今日已领取，明天再来', roomCards: p.room_cards }, error: null };
+      return { data: { ok: true, gained: 0, roomCards: p.room_cards, reason: '今日已领取' }, error: null };
     }
 
     // 插流水 + 发卡 + 置 last_checkin（同一事务）
     const bal = p.room_cards + CARD_RULES.daily;
-    store.poker_card_grants.push({
-      id: grantSeq++, owner_id: MOCK_UID, kind: 'daily',
-      amount: CARD_RULES.daily, balance_after: bal, day: day,
-      hand_base: null, token: null, created_at: new Date().toISOString()
+    store.poker_card_ledger.push({
+      id: ledgerSeq++, owner_id: MOCK_UID, delta: CARD_RULES.daily,
+      reason: 'daily', token: token, balance_after: bal, created_at: new Date().toISOString()
     });
     p.room_cards = bal;
-    p.last_checkin = day;
+    p.last_checkin = mockToday();
     return { data: { ok: true, gained: CARD_RULES.daily, roomCards: bal }, error: null };
   },
 
   /**
    * 对局奖励：FOR UPDATE 抢占，拉档发卡。
    * mock 中 getProfile 返回引用，并发顺序调用天然串行化。
+   * 不足时返回 {ok:true, gained:0, reason:'还差 N 手'}（注意 ok 仍为 true）。
    */
   poker_claim_hands(/* args */) {
     const p = getProfile();
@@ -192,23 +213,24 @@ const rpcHandlers = {
     const gained = Math.min(CARD_RULES.bonusCap, Math.floor((hands - base) / CARD_RULES.handsPerCard));
     if (gained <= 0) {
       const left = CARD_RULES.handsPerCard - ((hands - base) % CARD_RULES.handsPerCard);
-      return { data: { ok: false, reason: '再打 ' + left + ' 手可领 1 张', roomCards: p.room_cards }, error: null };
+      return { data: { ok: true, gained: 0, roomCards: p.room_cards, reason: '还差 ' + left + ' 手' }, error: null };
     }
 
     const newBase = base + gained * CARD_RULES.handsPerCard;
     const bal = p.room_cards + gained;
     p.bonus_base = newBase;
     p.room_cards = bal;
-    store.poker_card_grants.push({
-      id: grantSeq++, owner_id: MOCK_UID, kind: 'hands',
-      amount: gained, balance_after: bal, day: null,
-      hand_base: newBase, token: null, created_at: new Date().toISOString()
+    store.poker_card_ledger.push({
+      id: ledgerSeq++, owner_id: MOCK_UID, delta: gained,
+      reason: 'hand_bonus', token: 'hands:' + String(newBase), balance_after: bal,
+      created_at: new Date().toISOString()
     });
     return { data: { ok: true, gained: gained, roomCards: bal }, error: null };
   },
 
   /**
    * 建房扣卡：余额校验 + 扣减 + 流水 + token 幂等。
+   * 不足返回 {ok:false, reason:'房卡不足'}；幂等命中返回 {ok:true, roomCards, reason:'幂等命中'}。
    */
   poker_consume_room_card(args) {
     const count = args.p_count || 1;
@@ -216,17 +238,17 @@ const rpcHandlers = {
     const p = getProfile();
     if (!p) return { data: null, error: { message: '档案不存在' } };
 
-    // 幂等：同 token 已扣过 → 返回当前余额
+    // 幂等：同 token 已扣过 → 返回当前余额（ok 仍为 true）
     if (token) {
-      const existing = store.poker_card_grants.some(
+      const existing = store.poker_card_ledger.some(
         g => g.owner_id === MOCK_UID && g.token === token
       );
       if (existing) {
-        return { data: { ok: true, roomCards: p.room_cards, reason: '已扣减（幂等命中）' }, error: null };
+        return { data: { ok: true, roomCards: p.room_cards, reason: '幂等命中' }, error: null };
       }
     }
 
-    // 余额校验
+    // 余额校验（不足返回 ok:false）
     if (p.room_cards < count) {
       return { data: { ok: false, reason: '房卡不足', roomCards: p.room_cards }, error: null };
     }
@@ -234,17 +256,16 @@ const rpcHandlers = {
     // 扣减 + 流水（同一事务）
     const bal = p.room_cards - count;
     p.room_cards = bal;
-    store.poker_card_grants.push({
-      id: grantSeq++, owner_id: MOCK_UID, kind: 'consume',
-      amount: -count, balance_after: bal, day: null,
-      hand_base: null, token: token, created_at: new Date().toISOString()
+    store.poker_card_ledger.push({
+      id: ledgerSeq++, owner_id: MOCK_UID, delta: -count,
+      reason: 'consume_room', token: token, balance_after: bal, created_at: new Date().toISOString()
     });
     return { data: { ok: true, roomCards: bal }, error: null };
   },
 
   /**
    * 战绩上报：insert poker_records + update poker_profiles 累计统计。
-   * p_row 不含 owner_id，由服务端 auth.uid() 填。
+   * p_row 不含 owner_id，由服务端 auth.uid() 填。返回 to_json(v_rec) 即插入的行。
    */
   poker_record_hand(args) {
     const p_row = args.p_row;
@@ -318,19 +339,23 @@ Module.prototype.require = origRequire;
   ok(d1.ok === true && d1.gained === 2, '首次每日领取 +2，实际 ' + JSON.stringify(d1));
   eq(d1.roomCards, 14, '领取后余额 14');
 
-  // 流水落表：poker_card_grants 有一条 daily 记录
-  eq(store.poker_card_grants.filter(g => g.kind === 'daily').length, 1,
+  // 流水落表：poker_card_ledger 有一条 daily 记录
+  eq(store.poker_card_ledger.filter(g => g.reason === 'daily').length, 1,
     'rpc 路径：daily 流水落表 1 条');
-  eq(store.poker_card_grants[0].balance_after, 14,
+  eq(store.poker_card_ledger[0].balance_after, 14,
     '流水 balance_after = 领取后余额 14');
+  eq(store.poker_card_ledger[0].delta, 2, '流水 delta = +2（发卡为正）');
+  ok(String(store.poker_card_ledger[0].token).indexOf('daily:') === 0,
+    '流水 token = "daily:<日期>"：' + store.poker_card_ledger[0].token);
 
   const d2 = await auth.claimDailyCards();
-  ok(d2.ok === false, '同一天第二次领取被拒绝（rpc 幂等）');
-  ok((d2.reason || '').indexOf('今日已领取') >= 0, '拒绝原因提示今日已领取：' + d2.reason);
+  // 真实契约：已领过仍 ok:true, gained:0（不是 ok:false）——index.js 据 gained 判是否提示
+  ok(d2.ok === true && d2.gained === 0, '同一天第二次领取：ok 仍 true、gained=0（rpc 幂等）');
+  ok((d2.reason || '').indexOf('今日已领取') >= 0, '已领原因提示今日已领取：' + d2.reason);
   eq(d2.roomCards, 14, '重复领取不改变余额');
 
   // 幂等：流水仍只有 1 条 daily（不重复发）
-  eq(store.poker_card_grants.filter(g => g.kind === 'daily').length, 1,
+  eq(store.poker_card_ledger.filter(g => g.reason === 'daily').length, 1,
     'rpc 幂等：同日重发不新增 daily 流水');
 
   st = auth.claimStatus(await auth.ensureProfile());
@@ -339,7 +364,7 @@ Module.prototype.require = origRequire;
   // 换一天：把 last_checkin 改成昨天、删除流水即可再领（模拟次日）
   const cur = await auth.ensureProfile();
   cur.last_checkin = '2000-01-01';
-  store.poker_card_grants = store.poker_card_grants.filter(g => g.kind !== 'daily');
+  store.poker_card_ledger = store.poker_card_ledger.filter(g => g.reason !== 'daily');
   const d3 = await auth.claimDailyCards();
   ok(d3.ok === true && d3.gained === 2, '换日之后可以再领 +2');
   eq(d3.roomCards, 16, '换日领取后余额 16');
@@ -348,8 +373,9 @@ Module.prototype.require = origRequire;
   const me = await auth.ensureProfile();
   me.total_hands = 9;
   const h1 = await auth.claimHandBonus();
-  ok(h1.ok === false, '9 手时无可领奖励');
-  ok((h1.reason || '').indexOf('再打 1 手') >= 0, '提示「再打 1 手可领 1 张」：' + h1.reason);
+  // 真实契约：不足时 ok:true, gained:0, reason:'还差 N 手'（不是 ok:false）
+  ok(h1.ok === true && h1.gained === 0, '9 手时：ok 仍 true、gained=0（无可领）');
+  ok((h1.reason || '').indexOf('还差 1 手') >= 0, '提示「还差 1 手」：' + h1.reason);
 
   me.total_hands = 25;
   const h2 = await auth.claimHandBonus();
@@ -358,9 +384,9 @@ Module.prototype.require = origRequire;
   const after = await auth.ensureProfile();
   eq(after.bonus_base, 20, 'bonus_base 推进到 20（已奖励的手数基准）');
 
-  // 流水落表：hands 流水
-  ok(store.poker_card_grants.some(g => g.kind === 'hands' && g.amount === 2),
-    'rpc 路径：hands 流水落表');
+  // 流水落表：hand_bonus 流水
+  ok(store.poker_card_ledger.some(g => g.reason === 'hand_bonus' && g.delta === 2),
+    'rpc 路径：hand_bonus 流水落表（delta=+2）');
 
   st = auth.claimStatus(after);
   eq(st.handCards, 0, '25 手且基准 20 → 暂不可再领');
@@ -377,7 +403,7 @@ Module.prototype.require = origRequire;
   const poor = await auth.ensureProfile();
   poor.room_cards = 0;
   const c1 = await auth.consumeRoomCard(1, 'token_test_1');
-  ok(c1.ok === false, '房卡为 0 时创建房间被拒绝');
+  ok(c1.ok === false, '房卡为 0 时创建房间被拒绝（ok:false）');
   eq(c1.reason, '房卡不足', '拒绝原因 = 房卡不足');
   eq((await auth.ensureProfile()).room_cards, 0, '拒绝后余额仍为 0（不会变负数）');
 
@@ -387,15 +413,15 @@ Module.prototype.require = origRequire;
   eq(c2.roomCards, 2, '扣 1 张后余额 2');
 
   // 扣卡流水落表
-  ok(store.poker_card_grants.some(g => g.kind === 'consume' && g.amount === -1 && g.token === 'token_test_2'),
-    'rpc 路径：consume 流水落表（含 token）');
+  ok(store.poker_card_ledger.some(g => g.reason === 'consume_room' && g.delta === -1 && g.token === 'token_test_2'),
+    'rpc 路径：consume_room 流水落表（delta=-1、含 token）');
 
   /* ---------- 扣卡幂等：同 token 重发不二次扣 ---------- */
   const c2b = await auth.consumeRoomCard(1, 'token_test_2');   // 同 token
   ok(c2b.ok === true, '同 token 重发返回 ok（幂等命中）');
   ok((c2b.reason || '').indexOf('幂等') >= 0, '幂等命中提示：' + c2b.reason);
   eq(c2b.roomCards, 2, '幂等命中：余额不二次扣（仍为 2）');
-  eq(store.poker_card_grants.filter(g => g.token === 'token_test_2').length, 1,
+  eq(store.poker_card_ledger.filter(g => g.token === 'token_test_2').length, 1,
     '幂等：同 token 流水只有 1 条（不重复扣）');
 
   // 不同 token 正常扣
@@ -403,25 +429,42 @@ Module.prototype.require = origRequire;
   ok(c3.ok === true, '不同 token 正常扣卡');
   eq(c3.roomCards, 1, '扣后余额 1');
 
+  /* ---------- 建房扣卡 token 透传：同 room_no 重试不二次扣（index.js 的真实用法） ---------- */
+  {
+    const r = await auth.ensureProfile();
+    r.room_cards = 10;
+    // 模拟 index.js onCreateRoom：建房后用 room.room_no 做 token 扣卡
+    const room_no = '900001';
+    const a = await auth.consumeRoomCard(1, room_no);
+    ok(a.ok === true && a.roomCards === 9, '建房 token=room_no 首次扣卡成功（余额 9）');
+    // 网络抖动重试同一房间号扣卡 → 幂等命中，不二次扣
+    const b = await auth.consumeRoomCard(1, room_no);
+    ok(b.ok === true && (b.reason || '').indexOf('幂等') >= 0,
+      '同 room_no 重试扣卡 → 幂等命中（不二次扣）：' + JSON.stringify(b));
+    eq(b.roomCards, 9, '同 room_no 重试余额不变（仍 9）');
+    eq(store.poker_card_ledger.filter(g => g.token === room_no).length, 1,
+      '同 room_no 扣卡流水只有 1 条（幂等防重扣）');
+  }
+
   /* ---------- 并发双领防护（rpc 事务原子，不再有客户端两段中间态） ---------- */
   {
     // 重置到干净的并发起点
     const me2 = await auth.ensureProfile();
     me2.last_checkin = '';
     me2.room_cards = 100;
-    store.poker_card_grants = store.poker_card_grants.filter(g => g.kind !== 'daily');
+    store.poker_card_ledger = store.poker_card_ledger.filter(g => g.reason !== 'daily');
     const beforeA = me2.room_cards;
 
-    // rpc 幂等：两个并发 claimDailyCards 只有第一个发卡
+    // rpc 幂等：两个并发 claimDailyCards 只有第一个 gained>0，另一个 gained=0
     const [rA, rB] = await Promise.all([
       auth.claimDailyCards(),
       auth.claimDailyCards()
     ]);
-    // 至少一个成功 +2，另一个被拒（rpc 原子幂等）
-    const okCount = [rA, rB].filter(r => r.ok).length;
-    eq(okCount, 1, 'rpc 并发：双领只有一个成功（事务原子幂等），实际 ' + okCount);
+    // 两个都 ok:true（真实契约），但只有一个 gained>0
+    const gainedCount = [rA, rB].filter(r => r.gained > 0).length;
+    eq(gainedCount, 1, 'rpc 并发：双领只有一个 gained>0（事务原子幂等），实际 ' + gainedCount);
     eq(me2.room_cards, beforeA + 2, '并发领取后余额只增加一份（不再双领）');
-    eq(store.poker_card_grants.filter(g => g.kind === 'daily').length, 1,
+    eq(store.poker_card_ledger.filter(g => g.reason === 'daily').length, 1,
       'rpc 并发：daily 流水只有 1 条');
   }
 
@@ -466,11 +509,11 @@ Module.prototype.require = origRequire;
     // 流水里没有当日记录 → 可领，领后 last_checkin 被服务端置为今天。
     const old = await auth.ensureProfile();
     old.last_checkin = null;
-    store.poker_card_grants = store.poker_card_grants.filter(g => g.kind !== 'daily');
+    store.poker_card_ledger = store.poker_card_ledger.filter(g => g.reason !== 'daily');
     const r = await auth.claimDailyCards();
     ok(r.ok === true, 'last_checkin 为 NULL 的历史行可以领每日卡（rpc 幂等检查流水）');
     eq(old.last_checkin, mockToday(), 'NULL 行领取后标记置为今天（服务端 current_date）');
-    eq(store.poker_card_grants.filter(g => g.kind === 'daily').length, 1,
+    eq(store.poker_card_ledger.filter(g => g.reason === 'daily').length, 1,
       'NULL 行领取：daily 流水落表 1 条');
   }
 
@@ -501,6 +544,12 @@ Module.prototype.require = origRequire;
     '房卡不足弹窗给出「去领卡 / AI 桌」两条出路');
   ok(indexJs.indexOf('去领卡') >= 0 && '去领卡'.length <= 4 && 'AI 桌'.length <= 4,
     '弹窗按钮文案 ≤ 4 字（超长真机静默失败）');
+
+  /* ---------- index.js 领取 handler 据真实契约改判 gained>0（非 ok） ---------- */
+  // 真实 rpc：已领过/不足都返回 ok:true,gained:0；handler 必须看 gained 提示，
+  // 否则会给已领用户 toast「+0 张房卡」。onClaimDaily/onClaimHands 都含「!r.ok || !r.gained」。
+  ok(indexJs.indexOf('!r.ok || !r.gained') >= 0,
+    'index.js 领取 handler 判据含「!r.ok || !r.gained」（按真实契约看 gained）');
 
   /* ---------- 战绩深化图表（方向 A）纯函数单测 ---------- */
   const chartStats = require(path.join(MP, 'utils', 'chart-stats'));

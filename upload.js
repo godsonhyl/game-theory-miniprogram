@@ -113,8 +113,9 @@ async function main() {
     privateKeyPath: keyPath,
     // 排除清单单一来源：scripts/pack-rules.js（pack.js / project.config.json 共用，
     // check-pack-rules.js 校验无漂移）。
-    // node_modules 不进包（体积红线），但 miniprogram_npm 是「构建 npm」的编译产物，
-    // 云 SDK 运行时靠它解析 —— 排除它会导致体验版 require 失败、白屏（历史事故，勿再排除）。
+    // node_modules 不进包（体积红线）。miniprogram/ 已无「构建 npm」形态
+    // （2026-10-17 移除）：云 SDK 内联在 miniprogram/utils/vendor/，
+    // clone 即可上传；本条 ignores 只按 pack-rules 清单排除即可，无额外约定。
     ignores: RULES.ciIgnores()
   });
 

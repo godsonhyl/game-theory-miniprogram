@@ -329,11 +329,13 @@ Page({
       // 1. 云端建房（带上限定人数与游戏时长）
       const room = await auth.createRoom('friend', max, dur);
 
-      // 2. 扣房卡（乐观锁）。失败（不足/并发变动）或抛异常（网络断）都回滚关闭房间——
-      //    否则重试一次就在云端泄漏一个 active 房间，占用首页「我的房间」坑位
+      // 2. 扣房卡（rpc 事务 + token 幂等）。用 room_no 做幂等 token——同一房间重发
+      //    不二次扣（建房失败重试、或网络抖动重复点击都只扣一次）。失败（不足/并发
+      //    变动）或抛异常（网络断）都回滚关闭房间——否则重试一次就在云端泄漏一个
+      //    active 房间，占用首页「我的房间」坑位
       let cost;
       try {
-        cost = await app.consumeRoomCard(1);
+        cost = await app.consumeRoomCard(1, room.room_no);
       } catch (cardErr) {
         auth.closeRoom(room.room_no).catch(e => console.error('[index] 扣卡异常回滚关房失败',
           JSON.stringify({ stage: 'createRoom-cardErr', room: room.room_no, err: e && e.message })));
@@ -466,7 +468,9 @@ Page({
     try {
       const r = await auth.claimDailyCards();
       wx.hideLoading();
-      if (!r.ok) {
+      // 真实 rpc 契约：已领过返回 {ok:true, gained:0, reason:'今日已领取'}——ok 仍为 true，
+      // 只看 gained 是否 > 0 决定是否提示「已领」。失败（档案缺失/未登录）才 ok:false。
+      if (!r.ok || !r.gained) {
         wx.showToast({ title: r.reason || '今日已领取', icon: 'none' });
         return;
       }
@@ -484,7 +488,9 @@ Page({
     try {
       const r = await auth.claimHandBonus();
       wx.hideLoading();
-      if (!r.ok) {
+      // 真实 rpc 契约：不足时返回 {ok:true, gained:0, reason:'还差 N 手'}——ok 仍为 true，
+      // 只看 gained 决定是否提示「还差 N 手」。失败才 ok:false。
+      if (!r.ok || !r.gained) {
         wx.showToast({ title: r.reason || '暂无可领', icon: 'none' });
         return;
       }
@@ -536,13 +542,16 @@ Page({
   /** 按房间号查云端房间并进入 */
   async tryJoin(roomNo) {
     try {
-    // 登录未完成时先等登录（分享冷启动时 onLaunch 的 login 可能仍在进行）
+    // 登录未完成时先等登录（分享冷启动时 onLaunch 的 login 可能仍在进行），
+    // 但带 5 秒上限——登录异常/onLaunch 卡死时不能让用户对着「登录中…」空等。
     if (!app.globalData.ready) {
       wx.showLoading({ title: '登录中…', mask: true });
       await new Promise(resolve => {
         const t = setInterval(() => {
           if (app.globalData.ready) { clearInterval(t); resolve(); }
         }, 200);
+        // 5 秒兜底：登录迟迟不 ready 直接放行，交给下面的 loginError / findRoom 分支处理
+        setTimeout(() => { clearInterval(t); resolve(); }, 5000);
       });
       wx.hideLoading();
     }
