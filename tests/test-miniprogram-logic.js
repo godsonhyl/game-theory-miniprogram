@@ -4443,8 +4443,9 @@ while (guard++ < 400) {
     ok(/botProfiles\.sceneOf|botProfiles\.pickTalk/.test(tableSrc), 'table.js 用 botProfiles.sceneOf/pickTalk 取场景台词');
     ok(/talkRate/.test(tableSrc), 'table.js 按角色 talkRate 控制聊天冒泡触发率');
     ok(/this\.level/.test(tableSrc), 'table.js 读取难度档位 this.level');
-    ok(/bluffFast|bluffSilent|bluffTalkBoost/.test(tableSrc),
-      'table.js 消费 tellPattern 马脚（反应时间/沉默/话多）');
+    const scheduleTellSrc = fs.readFileSync(path.join(MP, 'utils', 'ai-schedule.js'), 'utf8');
+    ok(/bluffFast/.test(tableSrc) && /bluffSilent|bluffTalkBoost/.test(scheduleTellSrc),
+      'table.js 消费 tellPattern 马脚（反应时间在页面；沉默/话多见 ai-schedule）');
     ok(/delay\s*=\s*300|delay\s*=\s*800/.test(tableSrc),
       'table.js 反应时间抖动按诈唬/强牌偏移（马脚）');
     // SNG 与 AI 桌同样启用角色档案（台词/马脚/对手卡）：两处 isAiBot 门控必须含 sng；
@@ -5140,15 +5141,17 @@ while (guard++ < 400) {
     ok(/opponentAggro,/.test(tableSrc), 'aiDecide ctx 透传 opponentAggro');
 
     // ---- B1 位置因子行动序位（玩家审视 2026-10-17）----
+    // 位置因子纯计算已抽到 utils/ai-schedule.js（table.js 薄转发）；实现细节守卫改查模块源码。
+    const scheduleSrc = fs.readFileSync(path.join(MP, 'utils', 'ai-schedule.js'), 'utf8');
     // 静态守卫：旧口径（seat 序差直接映射）必须退役，新口径走 rank/lateness 归一。
-    ok(/const rank = \(actIdx - dlrIdx \+ n\) % n;/.test(tableSrc),
-      'scheduleAI B1：位置按行动序位 rank 计算（0 = 按钮左一）');
-    ok(/const lateness = rank \/ \(n - 1\);/.test(tableSrc),
-      'scheduleAI B1：rank 归一为 lateness（[0,1]）');
-    ok(tableSrc.indexOf('pf <= 1 ? 0.9') === -1,
-      'scheduleAI B1：旧位置映射 pf<=1→0.9 已退役（空座位混入的旧口径）');
-    ok(/n === 2/.test(tableSrc),
-      'scheduleAI B1：HU 局单独分支（翻前给固定 0.5）');
+    ok(/const rank = \(actIdx - dlrIdx \+ n\) % n;/.test(scheduleSrc),
+      'ai-schedule positionFactor：位置按行动序位 rank 计算（0 = 按钮左一）');
+    ok(/const lateness = rank \/ \(n - 1\);/.test(scheduleSrc),
+      'ai-schedule positionFactor：rank 归一为 lateness（[0,1]）');
+    ok(scheduleSrc.indexOf('pf <= 1 ? 0.9') === -1,
+      'ai-schedule positionFactor：旧位置映射 pf<=1→0.9 已退役（空座位混入的旧口径）');
+    ok(/n === 2/.test(scheduleSrc),
+      'ai-schedule positionFactor：HU 局单独分支（翻前给固定 0.5）');
 
     // ---- 读人反制扩展：诈唬频率随 VPIP 镜像调整（2026-12-29 阶段二）----
     const loose = cfg._adjustTightByVpip({ aggro: 0.5, tight: 0.5, bluffFreq: 0.25 }, 0.45);

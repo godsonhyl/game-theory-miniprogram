@@ -23,6 +23,7 @@ const styleAnalyzer = require('../../utils/style-analyzer'); // 风格分析：a
 const tableFormat = require('../../utils/table-format'); // 纯展示格式化/动作文案（盲注级/筹码/倒计时/行动标签/牌码）
 const opponentSignal = require('../../utils/opponent-signal'); // 对手读数反制信号折算（VPIP 调紧/小样本收缩）
 const tableView = require('../../utils/table-view'); // 视图派生纯函数（动作差异标签/最佳成手高亮/风格条）
+const aiSchedule = require('../../utils/ai-schedule'); // AI 调度纯计算（位置因子/诈唬聊天率）
 
 /**
  * 单次行动倒计时（秒）：计时环按此值计算进度，且在远端模式下与
@@ -3278,8 +3279,8 @@ Page({
   },
 
   onUnload() {
-    if (timer) clearInterval(timer);
-    if (aiTimer) clearTimeout(aiTimer);
+    if (timer) { clearInterval(timer); timer = null; }
+    if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
     this.clearClock();
     this.clearBlindTimer();   // 批④：销毁页停涨盲
     this.clearExpire();
@@ -5999,20 +6000,8 @@ Page({
         // 最好位），lateness = rank/(n-1) 归一到 [0,1]。HU（n=2）翻前行动顺序
         // 由大盲先手（按钮=小盲），引擎内部处理；此处只在翻后把按钮判为最好位，
         // 翻前给两座位固定中值 0.5（与 test-core.js 压力测试同口径）——
-        // 序位只对「多人且行动顺序稳定」的街才有意义。
-        let positionFactor = 0;
-        const n = seats.length;
-        const actIdx = seats.indexOf(seat);
-        const dlrIdx = seats.indexOf(game.dealerSeat);
-        const rank = (actIdx - dlrIdx + n) % n;   // 0 = 按钮左一
-        if (n === 2) {
-          positionFactor = game.board.length === 0 ? 0.5 : (rank === 0 ? 0 : 0.9);
-          // HU 翻后：按钮后行动 = 位置优势（rank 1 → 0.9）；按钮左一其实不存在
-          // 于 2 人局（rank 只能 0/1，rank 0 = 按钮本人外那家，先行动）。
-        } else if (n > 2) {
-          const lateness = rank / (n - 1);
-          positionFactor = lateness >= 0.99 ? 0.9 : (lateness > 0.5 ? 0.4 : 0);
-        }
+        // 序位只对「多人且行动顺序稳定」的街才有意义；纯计算见 utils/ai-schedule。
+        const positionFactor = aiSchedule.positionFactor(seats, seat, game.dealerSeat, game.board.length);
         // 批⑨：AI 读人反制——expert 难度下，按人类玩家滚动 VPIP 调整 bot 的 tight。
         // 人类松（高 VPIP）→ bot 收紧（多弃牌不陪松玩家）；人类紧（低 VPIP）→ bot 放松
         // （多偷池）。用 Object.assign 副本注入，不碰 p.style 原对象。零引擎改动：
@@ -6120,11 +6109,7 @@ Page({
         // AI 聊天冒泡：角色触发率（话痨高 / 寡言低），诈唬时按马脚调整。
         // 诈唬话多掩饰（bluffTalkBoost）或诈唬必沉默（bluffSilent）。
         const thisBluff = /诈唬/.test(d.reason || '');
-        let talkRate = baseTalkRate;
-        if (thisBluff) {
-          if (tell.bluffSilent) talkRate = 0;           // 诈唬必沉默
-          else if (tell.bluffTalkBoost) talkRate = Math.min(0.9, talkRate * tell.bluffTalkBoost);
-        }
+        const talkRate = aiSchedule.talkRateFor(baseTalkRate, tell, thisBluff);
         if (d.reason && Math.random() < talkRate) {
           this.pushChat(seat, p.name, this.pickTalk(d, profile));
         }
