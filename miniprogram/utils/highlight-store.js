@@ -20,6 +20,26 @@
 const KEY = 'poker_highlight_cache';
 const MAX_HIGHLIGHTS = 50;
 
+/**
+ * 按座位号取玩家对象（M5 修复：座位号 ≠ 数组下标）。
+ * 引擎 createGame 的 g.players 是数组，座位可能有空洞——踢人/离座/非连续座位
+ * （createGame({players}) 传非连续 seat）后数组下标与 p.seat 不一致。直接用
+ * g.players[mySeat] 当下标取会拿错人（底牌错拿、盲注起始筹码夹错）。
+ * 正确口径是 g.seatOf(seat)（引擎 game.seatOf = seat => players.find(p => p.seat === seat)）。
+ * 本 helper 兼容两种 game 形态：原生带 seatOf 的真引擎、不带 seatOf 的镜像/手搓 game。
+ * 对 seat 为 undefined/null/-1 直接返回 null（盲注补录里 hs.sb 可能不存在）。
+ * 与 replay-store 同口径，避免两处取人逻辑漂移。
+ */
+function seatOf(g, seat) {
+  if (g === null || g === undefined) return null;
+  if (seat === undefined || seat === null || (typeof seat === 'number' && seat < 0)) return null;
+  if (typeof g.seatOf === 'function') {
+    const p = g.seatOf(seat);
+    if (p) return p;
+  }
+  return (Array.isArray(g.players) ? g.players.filter(p => p && p.seat === seat)[0] : null) || null;
+}
+
 /** 把一局高光存档（结算时 table.js 判定后调用）。type 见判定规则。
  *  g=引擎 game（结算态），mySeat=本机玩家座位，mode=对局模式，type=高光类型，
  *  streak=连胜手数（连胜高光由 table.js 传入，store 层不可见模块级 winStreaks）。
@@ -27,7 +47,9 @@ const MAX_HIGHLIGHTS = 50;
 function addHighlight(g, mySeat, mode, type, streak) {
   if (!g || !g.events || !g.events.length || !g.result) return false;
   try {
-    const me = g.players[mySeat];
+    // M5 修复：座位号可能不连续（踢人/非连续 seat），不能用 g.players[mySeat]
+    // 当下标取——会拿错人（底牌丢失或错拿别人的底牌）。改用 seatOf 按座位号查找。
+    const me = seatOf(g, mySeat);
     const rec = {
       date: Date.now(),
       type: type || 'quads',
@@ -67,13 +89,18 @@ function addHighlight(g, mySeat, mode, type, streak) {
 
     // 盲注补录：引擎 postBlind 不发事件，与 replay-store 同法补虚拟 action('blind')
     // 金额按 min(盲注额, 当时筹码) 夹取（短码场景）。
+    // M5 修复：判据与取值都改用 seatOf（座位号 ≠ 数组下标，g.players[hs.sb]
+    // 当下标取在座位有空洞时会拿错或判错；g.seatOf(seat).stack 在 seat 不存在
+    // 时会抛错，显式兜底为 null 后回落 planned）。
     const committedNow = {};
     g.players.forEach(p => { committedNow[p.seat] = p.committed; });
     const hs = evts[0];
+    const sbPlayer = seatOf(g, hs && hs.sb);   // 仅用于判「盲注座位玩家存在」
     const blindEvt = (seat, planned) => {
       if (seat === undefined || seat === null || seat < 0) return null;
-      const startStack = (g.players[hs.sb] && committedNow[seat] !== undefined)
-        ? (g.seatOf(seat).stack + committedNow[seat]) : planned;
+      const target = seatOf(g, seat);   // 该盲注座位玩家（不存在则回落 planned）
+      const startStack = (sbPlayer && committedNow[seat] !== undefined && target)
+        ? (target.stack + committedNow[seat]) : planned;
       return {
         type: 'action', seat: seat, action: 'blind',
         amount: Math.min(planned, startStack),

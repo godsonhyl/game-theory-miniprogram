@@ -48,6 +48,16 @@ Page({
     this.loadFromCloud();
   },
 
+  /**
+   * app 登录完成后的回调（app.login 在 finally 里遍历页面触发）。
+   * profile 页此前没有这个钩子：登录未完成时进页面（onShow 早于 onLaunch
+   * 的 login 完成）会直接用 null 档案去拉云端战绩，导致无会话报错弹
+   * 「读取战绩失败」——ready 前根本不该碰云端（review L5b）。
+   */
+  onCloudReady() {
+    this.loadFromCloud();
+  },
+
   /** 下拉刷新：重新拉取档案与战绩后收起刷新动画 */
   async onPullDownRefresh() {
     await this.loadFromCloud();
@@ -55,6 +65,14 @@ Page({
   },
 
   async loadFromCloud() {
+    // 登录未完成（globalData.ready=false，含 onLaunch 的 login 仍在进行）时，
+    // 云端没有会话，此时拉档案/战绩必然报「无会话」错误并弹「读取战绩失败」。
+    // 只置 loading 等登录回调（onCloudReady）再拉；不清空本地已加载数据与
+    // 记录——onShow 的 sngLatest 等本地展示保持不动，避免登录中闪一帧空页。
+    if (!app.globalData || !app.globalData.ready) {
+      this.setData({ loading: true });
+      return;
+    }
     // 档案取自登录态（已在 app 登录时载入）
     const p = app.globalData.profile;
     if (p) {

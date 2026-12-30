@@ -15,6 +15,25 @@ const KEY = 'poker_replay_cache';
 const MAX_REPLAYS = 20;
 
 /**
+ * 按座位号取玩家对象（M5 修复：座位号 ≠ 数组下标）。
+ * 引擎 createGame 的 g.players 是数组，座位可能有空洞——踢人/离座/非连续座位
+ * （createGame({players}) 传非连续 seat）后数组下标与 p.seat 不一致。直接用
+ * g.players[mySeat] 当下标取会拿错人（底牌错拿、盲注起始筹码夹错）。
+ * 正确口径是 g.seatOf(seat)（引擎 game.seatOf = seat => players.find(p => p.seat === seat)）。
+ * 本 helper 兼容两种 game 形态：原生带 seatOf 的真引擎、不带 seatOf 的镜像/手搓 game。
+ * 对 seat 为 undefined/null/-1 直接返回 null（盲注补录里 hs.sb 可能不存在）。
+ */
+function seatOf(g, seat) {
+  if (g === null || g === undefined) return null;
+  if (seat === undefined || seat === null || (typeof seat === 'number' && seat < 0)) return null;
+  if (typeof g.seatOf === 'function') {
+    const p = g.seatOf(seat);
+    if (p) return p;
+  }
+  return (Array.isArray(g.players) ? g.players.filter(p => p && p.seat === seat)[0] : null) || null;
+}
+
+/**
  * 把一局引擎快照成可复盘 payload（结算时调用）。失败/无效返回 null。
  * 本地缓存与云端落库共用这一份，保证两边复盘数据一致。
  * @returns {object|null} 复盘对象（含 handNo/mySeat/sb/bb/players/board/myHole/result/events）
@@ -22,6 +41,7 @@ const MAX_REPLAYS = 20;
 function buildReplayPayload(g, mySeat, mode) {
   if (!g || !g.events || !g.events.length || !g.result) return null;
   try {
+    const me = seatOf(g, mySeat);
     const rec = {
       handNo: g.handNo,
       mode: mode || 'ai',
@@ -39,7 +59,9 @@ function buildReplayPayload(g, mySeat, mode) {
       // 「最后一手」，必须从最后一个 hand_start 事件切起，否则多手混流、
       // 街归属/底池累计全错。seq 保留引擎原值（供追溯），切分按下标。
       board: (g.board || []).map(c => c),   // 原始 id（复盘页解码）
-      myHole: (g.players[mySeat] && g.players[mySeat].hole) || [],
+      // M5 修复：座位号可能不连续（踢人/非连续 seat），不能用 g.players[mySeat]
+      // 当下标取——会拿错人（底牌丢失或错拿别人的底牌）。改用 seatOf 按座位号查找。
+      myHole: (me && me.hole) || [],
       result: {
         type: g.result.type,
         winners: g.result.winners,
@@ -73,13 +95,18 @@ function buildReplayPayload(g, mySeat, mode) {
     // 收割发生在结算后：各玩家 committed 已含盲注+动作，无法拆分——务实做法：
     // 按座位号从 hand_start 事件读 sb/bb 座位，金额按 rec.sb/rec.bb 与该座位
     // 本手开始时筹码夹取。
+    // M5 修复：判据与取值都改用 seatOf（座位号 ≠ 数组下标，g.players[hs.sb]
+    // 当下标取在座位有空洞时会拿错或判错；g.seatOf(seat).stack 在 seat 不存在
+    // 时会抛错，显式兜底为 null 后回落 planned）。
     const committedNow = {};
     g.players.forEach(p => { committedNow[p.seat] = p.committed; });
     const hs = evts[0];
+    const sbPlayer = seatOf(g, hs && hs.sb);   // 仅用于判「盲注座位玩家存在」
     const blindEvt = (seat, planned) => {
       if (seat === undefined || seat === null || seat < 0) return null;
-      const startStack = (g.players[hs.sb] && committedNow[seat] !== undefined)
-        ? (g.seatOf(seat).stack + committedNow[seat]) : planned;
+      const target = seatOf(g, seat);   // 该盲注座位玩家（不存在则回落 planned）
+      const startStack = (sbPlayer && committedNow[seat] !== undefined && target)
+        ? (target.stack + committedNow[seat]) : planned;
       return {
         type: 'action', seat: seat, action: 'blind', amount: Math.min(planned, startStack),
         handNo: g.handNo, seq: -1, street: 'preflop'

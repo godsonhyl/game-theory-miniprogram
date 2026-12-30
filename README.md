@@ -68,10 +68,10 @@ game-theory-miniprogram/
 │   ├── utils/                  # cloud / auth / room-sync / bot-profiles / sfx / table-geometry …
 │   │   └── vendor/workbuddy-cloud-sdk.js   # 内联 SDK 产物
 │   └── assets/spark.png
-├── tests/                      # 全部测试（npm test 的 7 个 test-*.js）
+├── tests/                      # 全部测试（8 个 test-*.js + 4 个 check-*.js + visual/selftest.js，共 13 个套件）
 │   ├── test-core.js / test-miniprogram-logic.js / test-cards.js
 │   ├── test-cloud-integration.js / test-index-logic.js / test-room-sync.js
-│   └── test-sdk-load.js
+│   ├── test-sdk-load.js / test-store-seat-gap.js
 ├── scripts/                    # 校验与工具脚本
 │   ├── check-js-syntax.js / check-wxml.js / check-pack-rules.js / check-cloud-migration.js
 │   ├── pack-rules.js / gen-icons.js / gen-particle.js / minify-vendor.js
@@ -84,7 +84,7 @@ game-theory-miniprogram/
 │   ├── 编码规范.md / 服务端化蓝图.md / review-2026-10-15.md
 │   ├── 发布指引.md / DEPLOY-体验版.md / README-体验版上传.md
 │   └── plans/                  # 三期设计文档
-├── migrations/                 # 云端 rpc 迁移 SQL（001 / 002）
+├── migrations/                 # 云端 rpc 迁移 SQL（000 / 001 / 002 / 003 / 004）
 ├── pack.js / upload.js         # 打包 / 上传脚本（npm run pack / upload）
 ├── package.json / project.config.json / .gitignore / .gitattributes
 ├── README.md / CLAUDE.md       # 工程方案与合规说明 / 仓库操作指引
@@ -295,8 +295,11 @@ CREATE TABLE `record` (
 
 房卡扣减**必须服务端完成**（规划）。**当前客户端实现**（`utils/auth.js`）：
 房卡扣减/签到/对局奖励/战绩累计已全部走云端 rpc 事务（`poker_consume_room_card`
-按 `(owner_id, token)` 唯一键幂等，建房 token 用 `room.room_no`；签到日期由
-服务端 `current_date` 决定），`poker_profiles` 已收口为只可改 `nickname/avatar_url`；
+按 `(owner_id, token)` 唯一键幂等），**建房已由 `poker_create_room` rpc 原子完成**
+「扣卡 + 写 `poker_rooms` + 记 `poker_card_ledger` 流水」三步（token=room_no 幂等，
+`poker_rooms` 客户端直插已 REVOKE，建房回滚不再依赖客户端补偿）；`poker_profiles`
+建档 INSERT 已收口为仅可写 `nickname/avatar_url`（升级前客户端可 INSERT 任意
+`room_cards` 初值，篡改余额的口子已堵）；签到日期由服务端 `current_date` 决定。
 但 `total_hands` 的源头仍由客户端每手调用 `poker_record_hand` 推进（服务端只保
 事务原子、不验证这手是否真实）——完整改造见 `docs/服务端化蓝图.md`，接支付前照单实施。
 
@@ -391,7 +394,7 @@ python -m http.server 8899        # 或任意静态服务器
 # 跑引擎自测
 node tests/test-core.js           # 预期输出「全部通过：372 项断言 ✓」
 
-# 跑全量测试（npm test，12 个脚本，2580 项断言）
+# 跑全量测试（npm test，13 个脚本，全部套件断言合计见 npm test 输出）
 npm test                          # 不装微信开发者工具也能全过（mock wx/Page）
 ```
 

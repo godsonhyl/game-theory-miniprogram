@@ -304,7 +304,18 @@ Page({
   },
 
   /**
-   * 好友房：云端建房 → 扣房卡（先建房后扣卡，失败不损失房卡）
+   * 好友房：云端原子建房（rpc 内已扣 1 张房卡）→ 幂等确认
+   *
+   * 账务信任边界收口（migrations/003，review M4b）：createRoom 现走 rpc
+   * `poker_create_room`，验卡 + 生成房号 + 建房 + 扣卡 + 记流水在服务端
+   * **同一事务**内完成。此后的 `app.consumeRoomCard(1, room.room_no)` 是
+   * **幂等确认**而非二次扣卡：rpc 内扣卡流水 token = room_no，与
+   * poker_consume_room_card 同一 (owner_id, token) 唯一幂等键——同号重发
+   * 命中唯一约束返回当前余额（reason='幂等命中'），不会重复扣。这一步保留
+   * 是为历史兼容 + 把 rpc 返回的最新余额刷进 globalData（app.consumeRoomCard
+   * 侧同步 room_cards），其房卡不足/失败回滚分支实际已不可达（rpc 建房成功
+   * 即已扣卡），但留着防后续链路变更时静默漏扣——非达成路径的 closeRoom
+   * 回滚仍符合「不能无中生有」的最坏情形语义。
    *
    * ⚠️ 踩坑记录：wx.showModal 的 confirmText/cancelText 在真机上最多 4 个字符，
    * 超长会导致弹窗静默失败（除非监听 fail 回调，否则界面毫无反应）。
@@ -326,13 +337,13 @@ Page({
         return;
       }
 
-      // 1. 云端建房（带上限定人数与游戏时长）
+      // 1. 云端原子建房（migrations/003 rpc：验卡+建房+扣卡同事务，带上限定人数与时长）
       const room = await auth.createRoom('friend', max, dur);
 
-      // 2. 扣房卡（rpc 事务 + token 幂等）。用 room_no 做幂等 token——同一房间重发
-      //    不二次扣（建房失败重试、或网络抖动重复点击都只扣一次）。失败（不足/并发
-      //    变动）或抛异常（网络断）都回滚关闭房间——否则重试一次就在云端泄漏一个
-      //    active 房间，占用首页「我的房间」坑位
+      // 2. 幂等确认（rpc 建房时已按 token=room_no 扣过卡）：同号重发命中
+      //    (owner_id, token) 唯一约束，返回当前余额不二次扣。此时若 closeRoom
+      //    回滚被触发（历史兼容路径），意味着 rpc 建房链路已被破坏——宁可关掉
+      //    不可用的房间，也不允许「房间挂着但没扣卡」或「扣了卡没有房间」。
       let cost;
       try {
         cost = await app.consumeRoomCard(1, room.room_no);
@@ -546,12 +557,21 @@ Page({
     // 但带 5 秒上限——登录异常/onLaunch 卡死时不能让用户对着「登录中…」空等。
     if (!app.globalData.ready) {
       wx.showLoading({ title: '登录中…', mask: true });
+      // 等待登录完成：200ms 轮询 + 5 秒兜底，成功与超时都要把 interval 与
+      // timeout **两个定时器都清掉**（done 标记防双 resolve）——此前成功路径
+      // 只 clear 了 interval、5s 的 setTimeout 一直挂着，虽无逻辑危害（resolve
+      // 幂等），但按「轮询/定时器要配对清理」的约定收口（review L5a）。
       await new Promise(resolve => {
-        const t = setInterval(() => {
-          if (app.globalData.ready) { clearInterval(t); resolve(); }
+        let done = false;
+        const interval = setInterval(() => {
+          if (app.globalData.ready) {
+            if (!done) { done = true; clearInterval(interval); clearTimeout(timer); resolve(); }
+          }
         }, 200);
         // 5 秒兜底：登录迟迟不 ready 直接放行，交给下面的 loginError / findRoom 分支处理
-        setTimeout(() => { clearInterval(t); resolve(); }, 5000);
+        const timer = setTimeout(() => {
+          if (!done) { done = true; clearInterval(interval); clearTimeout(timer); resolve(); }
+        }, 5000);
       });
       wx.hideLoading();
     }

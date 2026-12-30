@@ -53,7 +53,15 @@ global.wx = {
   vibrateShort: () => {}
 };
 global.__storage = {};
-global.getApp = () => ({ globalData: { roomCards: 12, userInfo: null }, consumeRoomCard: () => true });
+/* M1（2026-12-30 全量 review）：table.js 在模块加载时 const app = getApp() 捕获
+ * app 引用（靠 globalData.ready 判断登录就绪），这里必须是共享对象——
+ * 行为测试要能翻转 ready。ready 初值 true 是默认快路径：所有走真实
+ * bootstrapSync 的用例不希望在 waitCloudReady 里空等。 */
+global.__appMock = {
+  globalData: { ready: true, roomCards: 12, userInfo: null },
+  consumeRoomCard: () => true
+};
+global.getApp = () => global.__appMock;
 
 let currentPage = null;
 global.Page = cfg => { currentPage = cfg; };
@@ -1155,10 +1163,12 @@ while (guard++ < 400) {
    * 「通过 N 项，失败 1 项：异步推进到轮到我且可加注」的随机失败（与本组断言无关）。
    * 修法：开局前把房卡补足，让这段不再依赖前面用例的执行顺序。 */
   global.__storage = global.__storage || {};
-  global.getApp = () => ({
-    globalData: { roomCards: 99, userInfo: null },
-    consumeRoomCard: () => true,
-  });
+  // M1（2026-12-30 全量 review）：必须**就地**改共享 mock，不能重新赋值
+  // global.__appMock —— table.js 模块加载时已 const app = getApp() 捕获旧对象，
+  // 换新对象会让后续翻转 ready 的 waitCloudReady 行为测试改不到 table.js 真正
+  // 读的那份 globalData（ready 恒 true → 测试退化成「立即 resolve」）。
+  global.__appMock.globalData.roomCards = 99;   // 补足房卡，不翻转 ready
+  global.__appMock.globalData.userInfo = null;
   pageCtx.onLoad();
   pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 2 } } });
   pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
@@ -6032,6 +6042,479 @@ while (guard++ < 400) {
     pageCtx.scheduleAI = prevScheduleAI;
     pageCtx.startTimer = prevStartTimer;
     pageCtx.onEnterBackground();
+  }
+
+  /* ============================================================
+   * 2026-12-30 全量 review 行为/静态断言（H1/H2/H3/M1/M2/L5）
+   * ========================================================== */
+
+  /* ---------- H1：等待室切后台回前台 render 守卫 + onLoad/onUnload 复位 game ---------- */
+  {
+    // 静态守卫：render() 顶部对「等待室 / 无 game」做守卫，phase !== 'playing' 直接返回
+    ok(/render\(\)\s*\{[\s\S]{0,400}?if \(!game \|\| this\.data\.phase !== 'playing'\) return/.test(tableSrc),
+      '★ H1 静态：render() 顶部守卫「!game || phase!==playing」直接返回（防等待室切后台回前台走引擎渲染抛错抹掉座位）');
+    // 静态守卫：onLeaveBackground 在等待室走 renderWait 而非 render
+    ok(/this\.data\.phase === 'playing' && game[\s\S]{0,200}?this\.render\(\)[\s\S]{0,300}?this\.renderWait\(\)/.test(tableSrc),
+      '★ H1 静态：onLeaveBackground 区分 playing（render）/ waiting（renderWait），不在等待室调 render');
+    // 静态守卫：onLoad 起手复位 game=null + 跨页字段
+    ok(/onLoad\(options\)\s*\{[\s\S]{0,400}?game = null;[\s\S]{0,400}?this\._lastRenderFp = null/.test(tableSrc),
+      '★ H1 静态：onLoad 起手复位 game=null 与三道指纹/幂等键/roomOwnerUid');
+    // 静态守卫：onUnload 尾部复位 game=null
+    ok(/onUnload\(\)\s*\{[\s\S]*?this\.saveSnapshot\(\);[\s\S]{0,400}?game = null;[\s\S]{0,200}?this\._uploadedHandKey = null/.test(tableSrc),
+      '★ H1 静态：onUnload 尾部复位 game=null 与幂等键（防跨页残留）');
+
+    // 行为级 ①：等待室切后台回前台不抛错、不抹掉座位
+    // 复用主循环已开过局的 pageCtx 会污染 game → 先 onLoad 进好友房等待室
+    const origBootstrapH1 = pageCtx.bootstrapSync;
+    pageCtx.bootstrapSync = function () { return Promise.resolve(); };
+    pageCtx.onLoad({ room: '300500', own: '1' });
+    pageCtx.bootstrapSync = origBootstrapH1;
+    pageCtx.syncLive = false;
+    const wsBefore = (dataStore.waitSeats || []).slice();
+    let threw = false;
+    try {
+      pageCtx.onHide();
+      pageCtx.onShow();
+    } catch (e) { threw = true; }
+    ok(!threw, '★ H1 行为①：等待室切后台再回前台不抛错（render 守卫生效，不进引擎分支）');
+    const wsAfter = (dataStore.waitSeats || []).slice();
+    ok(wsAfter.length === wsBefore.length && wsAfter.every((s, i) => !!s === !!wsBefore[i]),
+      '★ H1 行为①：等待室切后台回前台后 waitSeats 保留（不被 render 抹掉），长度 ' +
+      wsBefore.length + ' → ' + wsAfter.length);
+
+    // 行为级 ②：onUnload 后再 onLoad 进等待室，切后台回前台不再写旧局座位
+    // 先回到主循环游戏态再 onUnload：复用一个 ai 桌快速开局
+    pageCtx.onLoad();
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 2 } } });
+    pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+    pageCtx.startGame();
+    const hadGame = !!pageCtx.requireGame();
+    ok(hadGame, 'H1 行为②前置：AI 桌开局产生 game（onUnload 复位才有意义）');
+    if (hadGame) {
+      // onUnload 复位 game
+      cfg.onUnload.call(pageCtx);
+      ok(pageCtx.requireGame() === null,
+        '★ H1 行为②：onUnload 后模块级 game 复位为 null（防下一页残留上一局）');
+      // 重进好友房等待室
+      const origBootstrapH1b = pageCtx.bootstrapSync;
+      pageCtx.bootstrapSync = function () { return Promise.resolve(); };
+      pageCtx.onLoad({ room: '300501', own: '1' });
+      pageCtx.bootstrapSync = origBootstrapH1b;
+      pageCtx.syncLive = false;
+      const ws2Before = (dataStore.waitSeats || []).slice();
+      let threw2 = false;
+      try {
+        pageCtx.onHide();
+        pageCtx.onShow();
+      } catch (e) { threw2 = true; }
+      ok(!threw2, '★ H1 行为②：onUnload→重进等待室，切后台回前台不抛错');
+      const ws2After = (dataStore.waitSeats || []).slice();
+      ok(ws2After.length === ws2Before.length,
+        '★ H1 行为②：重进等待室切后台回前台 waitSeats 长度不变（不被旧局污染），' +
+        ws2Before.length + ' → ' + ws2After.length);
+      // 确认等待室不显示上一局的 seat（不是游戏态的 seats）
+      ok(dataStore.phase === 'waiting',
+        '★ H1 行为②：重进后 phase=waiting（onLoad 复位 + 未 startGame）');
+    }
+    pageCtx.onEnterBackground();
+  }
+
+  /* ---------- H2：buildResult 纯函数 + 每手只上传/收割一次 ---------- */
+  {
+    // 静态守卫：buildResult 不再写 this.pendingRecord
+    const buildResultBody = (tableSrc.match(/buildResult\(res\)\s*\{[\s\S]*?\n  \},/) || [''])[0];
+    ok(/return\s*\{[\s\S]*?title:/.test(buildResultBody),
+      '★ H2 静态：buildResult 是纯函数（含 return 结构，不再赋值 this.pendingRecord）');
+    ok(!/this\.pendingRecord\s*=/.test(buildResultBody),
+      '★ H2 静态：buildResult body 不再写 this.pendingRecord（去除副作用）');
+    ok(/_recordTableId\(\)/.test(tableSrc) && /_buildPendingRecord\(\)/.test(tableSrc),
+      '★ H2 静态：抽出 _recordTableId() / _buildPendingRecord() 纯助手');
+    ok(/afterAct\(\)\s*\{[\s\S]{0,400}?_uploadedHandKey/.test(tableSrc),
+      '★ H2 静态：afterAct 用 _uploadedHandKey 幂等守卫每手只构造+上传一次');
+    ok(/_collectedHandKey/.test(tableSrc) && /showResultModal[\s\S]{0,800}?_collectedHandKey/.test(tableSrc),
+      '★ H2 静态：showResultModal 用 _collectedHandKey 守卫每手只收割 replay/highlight 一次');
+    // H2 收尾：SNG 夺冠高光（_sngCheckFinalize）同样有幂等守卫——
+    // endGame→_sngCheckFinalize 递归会进本函数两次，无守卫则同场重复入档 sng_win。
+    const sngFinalBody = (tableSrc.match(/_sngCheckFinalize\(\)\s*\{[\s\S]*?\n  \},/) || [''])[0];
+    ok(/championSeat === this\.mySeat && game\.result/.test(sngFinalBody) &&
+      /_collectedHandKey !== sngKey/.test(sngFinalBody) &&
+      /_collectedHandKey = sngKey/.test(sngFinalBody),
+      '★ H2 静态：_sngCheckFinalize 收割 sng_win 高光走 _collectedHandKey 幂等守卫（递归双进不重复入档）');
+    // SNG tableId 口径
+    ok(/_recordTableId\(\)\s*\{[\s\S]{0,200}?this\.mode === 'sng' \? 'sng' : \(this\.roomNo \|\| 'ai'\)/.test(tableSrc),
+      '★ H2 静态：_recordTableId SNG → sng，其余 roomNo||ai（与 endGame 同口径）');
+
+    // 行为级 ①：buildResult 调用两次不产生/改写 pendingRecord
+    pageCtx.onLoad();
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 2 } } });
+    pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+    pageCtx.startGame();
+    const gH2 = pageCtx.requireGame();
+    if (gH2) {
+      // 推到结算：让 AI 跑完
+      const t0 = Date.now();
+      while (Date.now() - t0 < 20000 && !gH2.result) {
+        // 让 AI 自己跑（scheduleAI 已被前面 SNG 块桩掉的可能未还原，主循环用真实调度）
+        await new Promise(r => setTimeout(r, 60));
+        if (dataStore.isMyTurn && dataStore.legal) pageCtx.onCheckOrCall();
+      }
+      if (gH2.result) {
+        pageCtx._uploadedHandKey = null;
+        pageCtx.pendingRecord = null;
+        const r1 = pageCtx.buildResult(gH2.result);
+        ok(!!r1 && typeof r1.title === 'string',
+          '★ H2 行为①：buildResult 返回纯展示结构（title 字段存在），实际 ' + (r1 && r1.title));
+        pageCtx.pendingRecord = null;
+        const r2 = pageCtx.buildResult(gH2.result);
+        ok(pageCtx.pendingRecord === null,
+          '★ H2 行为①：buildResult 调用两次不产生/改写 pendingRecord（纯函数无副作用），实际 ' +
+          JSON.stringify(pageCtx.pendingRecord));
+        // 行为级 ②：同手 afterAct 只 uploadRecord 一次（_uploadedHandKey 幂等）。
+        // 计数桩：uploadRecord 真实现消费 pendingRecord 后 uploadRecord 返回，
+        // 这里直接桩掉整个 uploadRecord（桩内仍有 pendingRecord 才计数——与真实
+        // 链路「构造 pendingRecord→uploadRecord」同条件），再连续 afterAct 3 次。
+        let saveCount = 0;
+        const origUpload = pageCtx.uploadRecord;
+        pageCtx.uploadRecord = function () {
+          if (this.pendingRecord) saveCount++;
+          return Promise.resolve();
+        };
+        pageCtx._uploadedHandKey = null;
+        pageCtx.pendingRecord = null;
+        // 模拟 AI/我多次 afterAct（同一手）
+        pageCtx.afterAct();
+        pageCtx.afterAct();
+        pageCtx.afterAct();
+        ok(saveCount === 1,
+          '★ H2 行为②：同一手 afterAct 调 3 次只 uploadRecord 1 次（_uploadedHandKey 幂等），实际 ' + saveCount);
+        pageCtx.uploadRecord = origUpload;
+      } else {
+        ok(false, 'H2 行为②前置：AI 20s 内未结算，跳过每手上传统计断言');
+      }
+    } else {
+      ok(false, 'H2 行为②前置：开局失败，跳过 buildResult 纯函数断言');
+    }
+
+    // 行为级 ③：_recordTableId 在 SNG 模式 === 'sng'
+    const savedMode = pageCtx.mode;
+    const savedRoom = pageCtx.roomNo;
+    pageCtx.mode = 'sng'; pageCtx.roomNo = '';
+    eq(pageCtx._recordTableId(), 'sng', '★ H2 行为③：SNG 模式 _recordTableId() === "sng"');
+    pageCtx.mode = 'friend'; pageCtx.roomNo = '999999';
+    eq(pageCtx._recordTableId(), '999999', 'H2 行为③：好友房 _recordTableId() === roomNo');
+    pageCtx.mode = 'ai'; pageCtx.roomNo = '';
+    eq(pageCtx._recordTableId(), 'ai', 'H2 行为③：AI 模式无 roomNo → "ai" 兜底');
+    pageCtx.mode = savedMode; pageCtx.roomNo = savedRoom;
+
+    // 行为级 ④：showResultModal 调两次，_collectedHandKey 守卫——用计数桩 addReplay
+    const gH2b = pageCtx.requireGame();
+    if (gH2b && gH2b.result) {
+      const rsMod = require(path.join(MP, 'utils', 'replay-store.js'));
+      const origAddReplay = rsMod.addReplay;
+      let replayCount = 0;
+      rsMod.addReplay = function () { replayCount++; return true; };
+      try {
+        pageCtx._collectedHandKey = null;
+        // 关掉弹窗再开（模拟用户手动重开「查看结算」）
+        pageCtx.setData({ resultModal: null });
+        pageCtx.showResultModal();
+        pageCtx.setData({ resultModal: null });
+        pageCtx.showResultModal();
+        ok(replayCount === 1,
+          '★ H2 行为④：showResultModal 调 2 次只收割 replay 一次（_collectedHandKey 幂等），实际 ' + replayCount);
+      } finally {
+        rsMod.addReplay = origAddReplay;
+      }
+    } else {
+      ok(false, 'H2 行为④前置：未结算，无法验证 showResultModal 幂等收割');
+    }
+    pageCtx.onEnterBackground();
+  }
+
+  /* ---------- H3：restartGame 与开局口径一致 ---------- */
+  {
+    // 静态守卫：restartGame 复位 leftPlayers/pendingSit/readyMap/_rebuyAskedHand
+    const restartBody = (tableSrc.match(/restartGame\(\)\s*\{[\s\S]*?\n  \},/) || [''])[0];
+    ok(/this\.leftPlayers = \[\];/.test(restartBody),
+      '★ H3 静态：restartGame 复位 leftPlayers=[]');
+    ok(/this\.pendingSitMap = \{\};/.test(restartBody) && /this\.pendingJoinMap = \{\};/.test(restartBody),
+      '★ H3 静态：restartGame 复位 pendingSitMap/pendingJoinMap');
+    ok(/this\.myStanding = false;/.test(restartBody) && /this\.pendingSit = false;/.test(restartBody),
+      '★ H3 静态：restartGame 复位 myStanding/pendingSit');
+    ok(/this\.standingMap = \{\};/.test(restartBody) && /this\.readyMap = \{\};/.test(restartBody),
+      '★ H3 静态：restartGame 复位 standingMap/readyMap');
+    ok(/this\._rebuyAskedHand = -1;/.test(restartBody),
+      '★ H3 静态：restartGame 复位 _rebuyAskedHand=-1');
+    ok(/this\._myRebuyPending = \{ hand: -1, add: 0 \};/.test(restartBody),
+      '★ H3 静态：restartGame 复位 _myRebuyPending');
+    ok(/this\._lastRenderFp = null;[\s\S]{0,200}?this\._lastPlayFp = null;[\s\S]{0,200}?this\._lastRemoteFp = null;/.test(restartBody),
+      '★ H3 静态：restartGame 复位三道指纹（所有模式）');
+    ok(/this\.startClock\(\);[\s\S]{0,200}?this\.startBlindTimer\(\);/.test(restartBody),
+      '★ H3 静态：restartGame 末尾 startClock + startBlindTimer（与 startGame 对齐）');
+    // SNG 筹码常量在 restartGame 出现
+    ok(/SNG_START_STACK/.test(restartBody),
+      '★ H3 静态：restartGame SNG 筹码走 SNG_START_STACK（不再用 buyInOf 默认）');
+
+    // 行为级 ①：SNG restartGame 后筹码 2000 且 startBlindTimer 被调
+    {
+      const prevScheduleAI = pageCtx.scheduleAI;
+      const prevStartTimer = pageCtx.startTimer;
+      pageCtx.scheduleAI = () => {};
+      pageCtx.startTimer = () => {};
+      pageCtx.onLoad({ mode: 'sng', level: 'expert' });
+      pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 0 } } });
+      pageCtx.addBot(); pageCtx.addBot();
+      pageCtx.startGame();
+      await new Promise(r => setTimeout(r, 60));
+      const gSng = pageCtx.requireGame();
+      if (gSng) {
+        // spy startBlindTimer
+        let blindCalled = 0;
+        const origBlind = pageCtx.startBlindTimer;
+        pageCtx.startBlindTimer = function () { blindCalled++; return origBlind.apply(this, arguments); };
+        pageCtx.restartGame();
+        pageCtx.startBlindTimer = origBlind;
+        ok(blindCalled >= 1,
+          '★ H3 行为①：SNG restartGame 调 startBlindTimer（原实现漏调，盲注永远不涨），实际 ' + blindCalled);
+        const gSng2 = pageCtx.requireGame();
+        if (gSng2) {
+          const starts = gSng2.players.map(p => p.stack + (p.committed || 0));
+          ok(starts.every(x => x === 2000),
+            '★ H3 行为①：SNG restartGame 后全员起始筹码 = 2000（SNG_START_STACK），实际 ' +
+            JSON.stringify(starts));
+        }
+      } else {
+        ok(false, 'H3 行为①前置：SNG 开局失败');
+      }
+      pageCtx.scheduleAI = prevScheduleAI;
+      pageCtx.startTimer = prevStartTimer;
+    }
+
+    // 行为级 ②：污染 leftPlayers/myStanding/pendingSit/pending maps/_rebuyAskedHand 后 restartGame 全复位
+    {
+      pageCtx.onLoad();
+      pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 2 } } });
+      pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+      pageCtx.startGame();
+      // 污染
+      pageCtx.leftPlayers = [{ seat: 3, name: 'ghost', stack: 500, buyIn: 1000, isHuman: false }];
+      pageCtx.pendingSitMap = { 4: true };
+      pageCtx.pendingJoinMap = { 5: { name: 'x', stack: 1000 } };
+      pageCtx.pendingMove = { from: 2, to: 6 };
+      pageCtx.pendingJoin = { seat: 7, stack: 1000, name: 'y' };
+      pageCtx.pendingBotSeat = 8;
+      pageCtx.pendingKickBots = { 1: true };
+      pageCtx.myStanding = true;
+      pageCtx.pendingSit = true;
+      pageCtx.standingMap = { 1: true, 2: true };
+      pageCtx.readyMap = { 0: true };
+      pageCtx._rebuyAskedHand = 5;
+      pageCtx._myRebuyPending = { hand: 3, add: 500 };
+      pageCtx.restartGame();
+      ok(Array.isArray(pageCtx.leftPlayers) && pageCtx.leftPlayers.length === 0,
+        '★ H3 行为②：restartGame 复位 leftPlayers=[]（污染后）');
+      ok(Object.keys(pageCtx.pendingSitMap).length === 0,
+        '★ H3 行为②：restartGame 复位 pendingSitMap={}');
+      ok(Object.keys(pageCtx.pendingJoinMap).length === 0,
+        '★ H3 行为②：restartGame 复位 pendingJoinMap={}');
+      ok(pageCtx.pendingMove === null && pageCtx.pendingJoin === null && pageCtx.pendingBotSeat === null,
+        '★ H3 行为②：restartGame 复位 pendingMove/Join/BotSeat = null');
+      ok(Object.keys(pageCtx.pendingKickBots).length === 0,
+        '★ H3 行为②：restartGame 复位 pendingKickBots={}');
+      ok(pageCtx.myStanding === false,
+        '★ H3 行为②：restartGame 复位 myStanding=false（dataStore.myStanding 同步）');
+      ok(dataStore.myStanding === false,
+        '★ H3 行为②：restartGame 后 dataStore.myStanding=false（影响 UI 显隐）');
+      ok(pageCtx.pendingSit === false,
+        '★ H3 行为②：restartGame 复位 pendingSit=false');
+      ok(Object.keys(pageCtx.standingMap).length === 0,
+        '★ H3 行为②：restartGame 复位 standingMap={}');
+      ok(Object.keys(pageCtx.readyMap).length === 0,
+        '★ H3 行为②：restartGame 复位 readyMap={}');
+      ok(pageCtx._rebuyAskedHand === -1,
+        '★ H3 行为②：restartGame 复位 _rebuyAskedHand=-1');
+      ok(pageCtx._myRebuyPending && pageCtx._myRebuyPending.hand === -1,
+        '★ H3 行为②：restartGame 复位 _myRebuyPending={hand:-1,add:0}');
+    }
+    pageCtx.onEnterBackground();
+  }
+
+  /* ---------- M1：bootstrapSync 等登录就绪 + onCloudReady 重试 ---------- */
+  {
+    // 静态守卫
+    ok(/waitCloudReady\(/.test(tableSrc),
+      '★ M1 静态：table.js 定义 waitCloudReady()（等 app.globalData.ready）');
+    ok(/onCloudReady\(\)\s*\{[\s\S]{0,400}?this\.bootstrapSync\(\)/.test(tableSrc),
+      '★ M1 静态：onCloudReady 在未同步时重试 bootstrapSync');
+    ok(/bootstrapSync\(\)\s*\{[\s\S]{0,600}?this\._bootstrapping/.test(tableSrc),
+      '★ M1 静态：bootstrapSync 有 _bootstrapping 重入守卫');
+    ok(/if \(this\._bootstrapping\) return/.test(tableSrc),
+      '★ M1 静态：bootstrapSync 重入时直接 return（防 onCloudReady 与原 onLoad 调用重叠）');
+
+    // 行为级：翻转 ready 后 waitCloudReady 在 200ms 轮询内 resolve（不是等满 5s 上限）
+    const savedReady = global.__appMock.globalData.ready;
+    global.__appMock.globalData.ready = false;
+    const t0 = Date.now();
+    let resolved = false;
+    // 250ms 后把 ready 翻回 true：waitCloudReady 每 200ms 轮询一次，应在下一拍
+    // （~400ms）resolve，而不是等 5s 超时。用 setTimeout 模拟 app.js login() 完成。
+    const flipTimer = setTimeout(() => { global.__appMock.globalData.ready = true; }, 250);
+    await pageCtx.waitCloudReady(5000).then(() => { resolved = true; });
+    clearTimeout(flipTimer);
+    const elapsed = Date.now() - t0;
+    ok(resolved, '★ M1 行为：waitCloudReady 在 ready 翻 true 后 resolve（不空等 5s）');
+    ok(elapsed >= 200 && elapsed < 2000,
+      '★ M1 行为：waitCloudReady 在 ready 翻转后 ~200ms 轮询拍内 resolve（≥200 且 <2000ms），实际 ' + elapsed + 'ms');
+    // 超时兜底：ready 恒 false 时在接近 maxMs 后 resolve（不卡死、不泄漏定时器）
+    global.__appMock.globalData.ready = false;
+    const t1 = Date.now();
+    await pageCtx.waitCloudReady(300);
+    const elapsed1 = Date.now() - t1;
+    ok(elapsed1 >= 250 && elapsed1 < 2000,
+      '★ M1 行为：waitCloudReady 在 ready 恒 false 时按 maxMs 超时 resolve，实际 ' + elapsed1 + 'ms');
+    // 还原 ready=true
+    global.__appMock.globalData.ready = savedReady;
+
+    // 行为级：onCloudReady 重试路径
+    // 构造 syncLive=false、mode=friend、roomNo 非空、_bootstrapping=false
+    const origBootstrapM1 = pageCtx.bootstrapSync;
+    let bsCalled = 0;
+    pageCtx.bootstrapSync = function () { bsCalled++; return Promise.resolve(); };
+    pageCtx.mode = 'friend';
+    pageCtx.roomNo = '300M1';
+    pageCtx.syncLive = false;
+    pageCtx._bootstrapping = false;
+    pageCtx.onCloudReady();
+    ok(bsCalled === 1,
+      '★ M1 行为：onCloudReady 在 (mode=friend && roomNo && !syncLive && !_bootstrapping) 时调 bootstrapSync，实际 ' + bsCalled);
+    // 同步已活时不再调
+    bsCalled = 0;
+    pageCtx.syncLive = true;
+    pageCtx.onCloudReady();
+    ok(bsCalled === 0,
+      'M1 行为：onCloudReady 在 syncLive 已活时不再重试 bootstrapSync');
+    // bootstrapping 中不再调
+    bsCalled = 0;
+    pageCtx.syncLive = false;
+    pageCtx._bootstrapping = true;
+    pageCtx.onCloudReady();
+    ok(bsCalled === 0,
+      'M1 行为：onCloudReady 在 _bootstrapping=true 时不再重入 bootstrapSync');
+    pageCtx._bootstrapping = false;
+    pageCtx.bootstrapSync = origBootstrapM1;
+    pageCtx.onEnterBackground();
+  }
+
+  /* ---------- M2：切后台全量暂停 + 回前台恢复就绪阶段 ---------- */
+  {
+    // 静态守卫：onEnterBackground 调 clearReadyClock/clearResultTimer/clearResultModalTimer
+    ok(/onEnterBackground\(\)\s*\{[\s\S]{0,2600}?this\.clearReadyClock\(\)/.test(tableSrc) &&
+      /onEnterBackground\(\)\s*\{[\s\S]{0,2600}?this\.clearResultTimer\(\)/.test(tableSrc) &&
+      /onEnterBackground\(\)\s*\{[\s\S]{0,2600}?this\.clearResultModalTimer\(\)/.test(tableSrc),
+      '★ M2 静态：onEnterBackground 调 clearReadyClock/clearResultTimer/clearResultModalTimer（补全暂停）');
+    ok(/onEnterBackground\(\)\s*\{[\s\S]{0,2600}?if \(this\.publishTimer\)/.test(tableSrc),
+      '★ M2 静态：onEnterBackground 清 publishTimer（不停 heartbeat）');
+    ok(/onEnterBackground\(\)\s*\{[\s\S]{0,2600}?this\._bgExpireRemain =/.test(tableSrc) &&
+      /onEnterBackground\(\)\s*\{[\s\S]{0,2600}?this\.clearExpire\(\)/.test(tableSrc),
+      '★ M2 静态：onEnterBackground 记录 _bgExpireRemain 后 clearExpire/clearExpireWarn');
+    // 静态守卫：onLeaveBackground 恢复就绪 / 结算 / expire
+    ok(/onLeaveBackground\(\)\s*\{[\s\S]{0,4000}?this\._scheduleBotReady\(\)/.test(tableSrc) &&
+      /onLeaveBackground\(\)\s*\{[\s\S]{0,4000}?this\._scheduleAutoReady\(\)/.test(tableSrc),
+      '★ M2 静态：onLeaveBackground 就绪阶段重挂 bot/autoReady（helper 抽出）');
+    ok(/onLeaveBackground\(\)\s*\{[\s\S]{0,1500}?this\.armExpire\(remain\)/.test(tableSrc),
+      '★ M2 静态：onLeaveBackground 按剩余重挂 armExpire(remain)');
+    ok(/armExpire\(remainMs\)/.test(tableSrc),
+      '★ M2 静态：armExpire 扩展为可选 remainMs 参数');
+    ok(/_scheduleBotReady\(list\)/.test(tableSrc) && /_scheduleAutoReady\(\)/.test(tableSrc),
+      '★ M2 静态：抽出 _scheduleBotReady/_scheduleAutoReady helper');
+
+    // 行为级 ①：就绪阶段切后台 → 定时器全清
+    pageCtx.onLoad();
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 2 } } });
+    pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+    pageCtx.startGame();
+    // 推到就绪阶段：直接 enterReadyPhase
+    const gM2 = pageCtx.requireGame();
+    if (gM2) {
+      // 让 game 产生 result 再 enterReadyPhase
+      const t0 = Date.now();
+      while (Date.now() - t0 < 15000 && !gM2.result) {
+        await new Promise(r => setTimeout(r, 60));
+        if (dataStore.isMyTurn && dataStore.legal) pageCtx.onCheckOrCall();
+      }
+      if (gM2.result) {
+        // 进就绪阶段
+        pageCtx.enterReadyPhase();
+        ok(dataStore.readyPhase === true, 'M2 行为①前置：进入就绪阶段');
+        // 预挂定时器
+        pageCtx.botReadyTimers = [setTimeout(() => {}, 99999), setTimeout(() => {}, 99999)];
+        pageCtx.autoReadyTimer = setTimeout(() => {}, 99999);
+        pageCtx.resultTimer = setTimeout(() => {}, 99999);
+        pageCtx.resultModalTimer = setTimeout(() => {}, 99999);
+        pageCtx.publishTimer = setTimeout(() => {}, 99999);
+        // 切后台
+        pageCtx.onEnterBackground();
+        ok(pageCtx.autoReadyTimer === null,
+          '★ M2 行为①：就绪阶段切后台 autoReadyTimer 被清');
+        ok(Array.isArray(pageCtx.botReadyTimers) && pageCtx.botReadyTimers.length === 0,
+          '★ M2 行为①：就绪阶段切后台 botReadyTimers 被清空');
+        ok(pageCtx.resultTimer === null,
+          '★ M2 行为①：就绪阶段切后台 resultTimer 被清');
+        ok(pageCtx.resultModalTimer === null,
+          '★ M2 行为①：就绪阶段切后台 resultModalTimer 被清');
+        ok(pageCtx.publishTimer === null,
+          '★ M2 行为①：就绪阶段切后台 publishTimer 被清');
+      } else {
+        ok(false, 'M2 行为①前置：15s 内未结算，跳过切后台定时器清理断言');
+      }
+    } else {
+      ok(false, 'M2 行为①前置：开局失败');
+    }
+    pageCtx.onEnterBackground();
+  }
+
+  /* ---------- L5：onShareTimeline 消费高光标题 + onUnload 清 orientTimer ---------- */
+  {
+    // 静态守卫
+    ok(/_consumeShareHighlightTitle\(\)/.test(tableSrc),
+      '★ L5 静态：抽出 _consumeShareHighlightTitle 一次性消费 helper');
+    ok(/onShareTimeline\(\)\s*\{[\s\S]{0,600}?_consumeShareHighlightTitle\(\)/.test(tableSrc),
+      '★ L5 静态：onShareTimeline 消费 _consumeShareHighlightTitle（与转发同口径）');
+    ok(/onShareAppMessage\(\)\s*\{[\s\S]{0,400}?_consumeShareHighlightTitle\(\)/.test(tableSrc),
+      'L5 静态：onShareAppMessage 同样走 _consumeShareHighlightTitle（共用防漂移）');
+    ok(/this\._orientTimer = setTimeout/.test(tableSrc),
+      '★ L5 静态：onShow 横屏锁保存句柄 _orientTimer');
+    ok(/onUnload\(\)\s*\{[\s\S]{0,800}?clearTimeout\(this\._orientTimer\)/.test(tableSrc),
+      '★ L5 静态：onUnload 清 _orientTimer（防销毁后异步执行）');
+
+    // 行为级：onShareTimeline 消费 _shareHighlightTitle
+    pageCtx._shareHighlightTitle = '高光标题L5';
+    const stl1 = pageCtx.onShareTimeline();
+    ok(!!stl1 && stl1.title === '高光标题L5',
+      '★ L5 行为：onShareTimeline 消费 _shareHighlightTitle 作 title，实际 ' + JSON.stringify(stl1));
+    ok(pageCtx._shareHighlightTitle === null,
+      '★ L5 行为：onShareTimeline 一次性消费后清空 _shareHighlightTitle（下次回默认）');
+    // 第二次（已清）回默认
+    pageCtx.mode = 'ai'; pageCtx.roomNo = '';
+    const stl2 = pageCtx.onShareTimeline();
+    ok(!!stl2 && /AI 对战/.test(stl2.title),
+      'L5 行为：高光标题消费后第二次 onShareTimeline 回默认 _shareTitle，实际 ' + JSON.stringify(stl2));
+    // 好友房带 room query
+    pageCtx.mode = 'friend'; pageCtx.roomNo = '300L5';
+    pageCtx._shareHighlightTitle = '好友高光';
+    const stl3 = pageCtx.onShareTimeline();
+    ok(stl3.title === '好友高光' && stl3.query === 'room=300L5',
+      '★ L5 行为：好友房 onShareTimeline 消费高光标题且保留 room query，实际 ' + JSON.stringify(stl3));
+    ok(pageCtx._shareHighlightTitle === null,
+      'L5 行为：好友房消费后同样清空 _shareHighlightTitle');
+    pageCtx.mode = 'ai'; pageCtx.roomNo = '';
+
+    // 行为级：onUnload 清 _orientTimer
+    // 预挂一个真实句柄
+    pageCtx._orientTimer = setTimeout(() => {}, 99999);
+    cfg.onUnload.call(pageCtx);
+    ok(pageCtx._orientTimer === null,
+      '★ L5 行为：onUnload 清掉 _orientTimer（置 null，防销毁后异步执行 setPageOrientation）');
   }
 
   /* ---------- 输出 ---------- */

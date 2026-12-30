@@ -123,9 +123,10 @@ console.log('登录模块        : 检查完毕');
 const insertBodies = authJs.match(/\.insert\(\s*\{[^}]*\}\s*\)/g) || [];
 let ownerLeak = false;
 insertBodies.forEach(b => { if (b.indexOf('owner_id') >= 0) ownerLeak = true; });
-// 服务端权威化第一期：saveRecord 走 rpc，auth.js 的 .insert 减少（只剩 ensureProfile 建档
-// 与 createRoom 房间表）。insert 调用数 >= 1 即可（建档必须保留）。
-ok(insertBodies.length >= 1, '存在 insert 调用（建档/建房间，其余走 rpc）');
+// 服务端权威化第一期：saveRecord 走 rpc，auth.js 的 .insert 减少（只剩 ensureProfile 建档）。
+// 003 收口后 createRoom 也走 rpc（poker_create_room），房间表直插通道被 REVOKE 收回，
+// 客户端不再能直接 insert poker_rooms——insert 调用只剩建档一条，其余全归 rpc。
+ok(insertBodies.length >= 1, '存在 insert 调用（建档必须保留，其余写操作走 rpc）');
 ok(!ownerLeak, 'insert 未携带 owner_id（由数据库 DEFAULT 填充）');
 // “owner 由服务端决定”此前是恒真断言（… || true），已删掉恒真兜底。真实的守卫有两条：
 //   ① 客户端 insert 片段不含 owner_id（上面 ownerLeak 断言已覆盖）；
@@ -143,6 +144,8 @@ ok(has('utils/auth.js', 'poker_claim_daily'), 'auth.js 走 rpc: poker_claim_dail
 ok(has('utils/auth.js', 'poker_claim_hands'), 'auth.js 走 rpc: poker_claim_hands');
 ok(has('utils/auth.js', 'poker_consume_room_card'), 'auth.js 走 rpc: poker_consume_room_card');
 ok(has('utils/auth.js', 'poker_record_hand'), 'auth.js 走 rpc: poker_record_hand');
+// 2. 003 原子建房：auth.createRoom 也走 rpc，不再直插 poker_rooms
+ok(has('utils/auth.js', 'poker_create_room'), 'auth.js 走 rpc: poker_create_room（003 原子建房，免卡直插通道收回）');
 // 2. auth.js 不再直接 update room_cards/total_hands/bonus_base/last_checkin（列权限收口）
 //    仅 nickname/avatar 允许客户端 update（updateProfile/saveNickname 路径）
 const restrictedCols = ['room_cards', 'total_hands', 'total_wins', 'total_net', 'bonus_base', 'last_checkin'];
@@ -159,7 +162,7 @@ ok(!restrictedLeak,
 // 3. auth.js 不再暴露 today() 方法 / grantRoomCards 方法（已被 rpc 收编）
 ok(!/today\s*\(\s*\)\s*\{/.test(authSrcStripped), 'auth.js 不再定义 today() 方法（客户端日期已删）');
 ok(!/grantRoomCards\s*\(/.test(authSrcStripped), 'auth.js 不再定义 grantRoomCards（已被 rpc 收编）');
-console.log('rpc 写入口        : 4 函数已切 rpc | 列权限收口:', restrictedLeak ? '有泄漏 ✗' : '无 ✓');
+console.log('rpc 写入口        : 5 函数已切 rpc（含 003 poker_create_room）| 列权限收口:', restrictedLeak ? '有泄漏 ✗' : '无 ✓');
 
 /* ---- wx.* 隐私接口 ---- */
 console.log('-'.repeat(52));

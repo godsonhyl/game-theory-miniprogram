@@ -14,6 +14,15 @@
  * 降级：云端表不可用（旧应用未建表 / 网络异常）时全部调用静默失败，
  * 上层回退到「本地引擎模拟」，不影响界面。
  *
+ * 房主权威（M3，2026-12-30 全量 review）：is_host 是座位行上的客户端可写列，
+ * 好友可随 join 伪写 is_host:true 冒充房主广播。权威口径改为双保险：
+ *   ① 服务端（migrations/004-room-seat-host-guard.sql）BEFORE 触发器按
+ *      poker_rooms.owner_id 强制改写 NEW.is_host——房主本人写为 true、好友写
+ *      一律覆盖为 false，伪造在落库前即被消除；
+ *   ② 客户端 hostRow(rows, hostUid) 接受房间真实 owner uid（table.js 经
+ *      auth.findRoom 取 poker_rooms.owner_id），按行 owner_id 精确匹配定位
+ *      房主行，不信任行内 is_host。详见 hostRow 注释。
+ *
  * ⚠️ 已知边界（hideHoles，评审 2026-10-15 议定封存）：state 里的 snapshot 含
  * 真人底牌（同房好友可读库看到）。评估过「广播前掩码底牌」的方案，不可行——
  * 房主端架构要求好友端看到自己的牌做本地渲染与合法性判断，掩码后无法恢复；
@@ -97,7 +106,12 @@ async function upsertMe(roomNo, patch) {
   return ins.data;
 }
 
-/** 入座（房主/好友首次进入房间时调用）。stack = 买入额，房主组局时按此发筹码 */
+/**
+ * 入座（房主/好友首次进入房间时调用）。stack = 买入额，房主组局时按此发筹码。
+ * isHost 只是「显示/兼容提示」位：真正的房主权威是 poker_rooms.owner_id
+ * （migrations/004 触发器在服务端按它强制改写本列，好友伪写 is_host:true
+ * 落库前会被覆盖为 false；客户端 hostRow 亦按 owner_id 精确匹配，见其注释）。
+ */
 function join(roomNo, opts) {
   const o = opts || {};
   return upsertMe(roomNo, {
@@ -151,7 +165,16 @@ function markReadyRow(roomNo, readyHand) {
   return upsertMe(roomNo, { ready_hand: Number(readyHand) || 0 });
 }
 
-/** 读取房间全部行（好友/房主都能读，RLS 对 select 放开同房可读） */
+/**
+ * 读取房间全部行。
+ * RLS（migrations/004 起）：仅「本人行」或「同房成员可见的行」可读——
+ * poker_room_seats_read_room 策略 = owner_id = auth.uid() OR
+ * public.poker_is_room_member(room_no)（SECURITY DEFINER 辅助函数，按
+ * 「我在该房间有自己的行」判定成员资格）。旧 000 的 USING(true) 会让任意
+ * 登录用户读全库所有房间的 state/snapshot（含真人底牌），已收紧。
+ * 好友冷启动 bootstrapSync 先 poll（尚无 seat 行 → 同房行读不到，返回空），
+ * 随后 join 建立自己的行，之后的 poll 即可读同房全部行——时序上自洽。
+ */
 async function poll(roomNo) {
   const r = await db().from(T_SEATS)
     .select('*')
@@ -183,14 +206,41 @@ function activeSeats(rows, nowMs) {
   return (rows || []).filter(r => isOnline(r, now)).sort((a, b) => (a.seat || 0) - (b.seat || 0));
 }
 
-/** 找房主行 */
-function hostRow(rows) {
+/**
+ * 找房主行（M3，2026-12-30 全量 review：is_host 客户端可写 → 伪造房主广播）。
+ *
+ * 权威口径：房主身份的唯一权威是 **poker_rooms.owner_id**（服务端 auth.uid()
+ * 写入，客户端伪造不了）。好友行的 is_host 列只是显示/兼容提示—— gin 表
+ * status='active' 的行允许任何登录用户插入/更新自己的座位行，is_host 是行上
+ * 的普通布尔列，好友完全可以随 join 写 is_host:true 伪冒房主，从而把自己的
+ * state 广播给你（旧实现按「第一条 is_host 行」取房主，谁的行排前面谁的
+ * 快照被当真，牌局可被劫持）。
+ *
+ * 调用约定：table.js 侧 bootstrapSync 查到房间真实 owner（auth.findRoom
+ * .owner_id）后会把它存为页面的 roomOwnerUid，pollOnce 一律以它调本函数；
+ * 传了 hostUid 就只认 owner_id 与之**精确匹配**的那一行，忽略任何伪造
+ * is_host 的行（匹配行即使 is_host=false 的旧数据也按 owner 选中）。
+ * 不传 hostUid（未取到房间行 / 单测 / 降级路径）时回退旧口径「第一条
+ * is_host 行」——此时配套 migrations/004 的触发器已在服务端兜底，好友
+ * 伪造的 is_host=true 落库前会被改写为 false，扫描行时天然只剩真房主。
+ *
+ * @param {Array} rows poll 拿到的房间全部行
+ * @param {string} [hostUid] 房间真实拥有者 uid（poker_rooms.owner_id）
+ */
+function hostRow(rows, hostUid) {
+  if (hostUid) {
+    return (rows || []).filter(r => r.owner_id === hostUid)[0] || null;
+  }
   return (rows || []).filter(r => r.is_host)[0] || null;
 }
 
-/** 取房主广播的房间公开状态 */
-function hostStateOf(rows) {
-  const h = hostRow(rows);
+/**
+ * 取房主广播的房间公开状态（M3）：经 hostRow 定位房主行后取其 state。
+ * hostUid 语义同 hostRow——传入时按 owner_id 精确匹配，伪造 is_host 行
+ * 的 state（含牌局快照）不会被镜像端采纳。
+ */
+function hostStateOf(rows, hostUid) {
+  const h = hostRow(rows, hostUid);
   return (h && h.state) || null;
 }
 
@@ -237,22 +287,36 @@ function readySeats(rows, nextHandNo, nowMs) {
 /**
  * 合并等待室座位布局（房主与好友共用）：
  *   真人身位来自各自的行（在线才算占座），机器人与房主身位来自房主广播的 state.seats。
- * @returns {Array<{seat, occupied, name, isHost, isBot, isMe}>}
+ *
+ * @param {Array} rows 房间全部行
+ * @param {Object} hostState 房主广播的房间公开状态（hostStateOf 产出）
+ * @param {number} maxSeats 房间座位数
+ * @param {number} mySeat 我的座位
+ * @param {number} nowMs 当前时间
+ * @param {string} [hostUid] 房间真实 owner uid（可选，M3）。传入时同座位去重的
+ *   rank 与返回的 isHost/isOwner 标改按 owner_id 精确匹配（与 hostRow 同口径，
+ *   伪造 is_host 的行拿不到房主优先级、也不显示房主标）；不传时保持旧行为按
+ *   行内 is_host 判定（004 触发器落库后该列已由服务端保证只属于真人房主行）。
+ *   向后兼容：第 6 参可选，既有 5 参调用（含 table.js 现有调用点）行为不变。
+ * @returns {Array<{seat, occupied, name, isHost, isOwner, isBot, isMe}>}
  */
-function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs) {
+function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs, hostUid) {
   const now = nowMs || Date.now();
   const live = activeSeats(rows, now);
   /**
    * 同座位去重：同一座位若有**多条**在线行（历史残留 / 并发写竞争），
    * 只认一条，否则牌桌会渲染出两个相同的人（用户反馈「重入能看个两个自己」）。
    * 保留规则：优先自己的行，其次房主行，最后 seat 最小的一条（保证确定性）。
+   * 「房主行」判定：传 hostUid（M3）按 owner_id 精确匹配（权威口径）；否则按
+   * 行内 is_host（004 触发器落库后由服务端保证该列只属于真人房主行）。
    */
+  const isHostRow = (x) => (hostUid ? x.owner_id === hostUid : !!x.is_host);
   const liveBySeat = {};
   live.forEach(r => {
     const s = Number(r.seat);
     const cur = liveBySeat[s];
     if (!cur) { liveBySeat[s] = r; return; }
-    const rank = (x) => (Number(x.seat) === Number(mySeat) ? 2 : (x.is_host ? 1 : 0));
+    const rank = (x) => (Number(x.seat) === Number(mySeat) ? 2 : (isHostRow(x) ? 1 : 0));
     if (rank(r) > rank(cur)) liveBySeat[s] = r;
   });
   const broadcast = (hostState && hostState.kind === 'waiting' && Array.isArray(hostState.seats)) ? hostState.seats : [];
@@ -261,12 +325,13 @@ function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs) {
     const row = liveBySeat[i];
     const bc = broadcast.filter(s => Number(s.seat) === i)[0];
     const occupied = !!row || !!bc;
+    const rowIsHost = !!row && isHostRow(row);
     out.push({
       seat: i,
       occupied,
       name: row ? (row.name || '玩家') : (bc ? (bc.name || '') : ''),
-      isHost: !!row && !!row.is_host,
-      isOwner: !!row && !!row.is_host,   // 与本地布局字段对齐（WXML 用 isOwner 显示「房主」标）
+      isHost: rowIsHost,
+      isOwner: rowIsHost,   // 与本地布局字段对齐（WXML 用 isOwner 显示「房主」标）
       isBot: !row && !!bc && bc.kind === 'bot',
       isMe: !!row && Number(row.seat) === Number(mySeat),
       // 买入额：0 表示未指定（上层回落到默认买入）。机器人为 0。

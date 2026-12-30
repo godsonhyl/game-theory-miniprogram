@@ -307,28 +307,44 @@ const auth = {
   /**
    * 创建房间，返回房间号
    * @param {string} mode 'friend'
-   * @param {number} maxPlayers 限定人数 2~6
+   * @param {number} maxPlayers 限定人数 2~9（服务端钳 2..9，默认 6）
    * @param {number} durationMin 游戏时长（分钟），0 = 不限时
+   *
+   * 账务信任边界收口（migrations/003）：改走 rpc `poker_create_room`——
+   * 余额校验 + 生成房间号 + insert poker_rooms + 扣 1 张卡 + 记流水在
+   * **同一事务**内完成。此前客户端直接 insert 房间表再另调扣卡 rpc，两步
+   * 非原子：绕过 rpc 直插可免卡建房，扣卡失败也要靠回滚 closeRoom 兜底。
+   * 收口后：
+   *   - poker_rooms 的表级 INSERT 已 REVOKE，建房只能走本 rpc（免卡通道死掉）；
+   *   - rpc 内扣卡流水 token = room_no，与 poker_consume_room_card 同一幂等
+   *     口径——调用方（index.js）建房后照旧调 app.consumeRoomCard(1, room_no)
+   *     做幂等确认，命中 (owner_id, token) 唯一约束返回当前余额，不会二次扣
+   *     （见 test-cards.js 的幂等断言）。consumeRoomCard 方法保留即为此用途
+   *     与历史兼容，不删除。
+   * 服务端夹取：max_players 钳 2..9、duration_min 取 max(0, p_dur)，越界
+   * 参数按默认值收口，分享链接等外部输入不可信，服务端值就是权威。
    */
   async createRoom(mode = 'friend', maxPlayers = 6, durationMin = 0) {
-    // 房间号唯一，重试几次以避开极小概率的碰撞
-    for (let i = 0; i < 5; i++) {
-      const roomNo = String(Math.floor(100000 + Math.random() * 900000));
-      const { data, error } = await cloud.database
-        .from(T.room)
-        .insert({
-          room_no: roomNo,
-          mode,
-          max_players: maxPlayers,
-          duration_min: durationMin || 0
-        })
-        .select()
-        .single();
-
-      if (!error) return data;
-      if (error.code !== '23505') throw new Error(error.message || '创建房间失败');
+    const { data, error } = await cloud.database.rpc('poker_create_room', {
+      p_max: maxPlayers,
+      p_dur: durationMin || 0
+    });
+    // rpc 内的业务失败（未登录/档案不存在/房卡不足/房号重试耗尽）都返回
+    // {ok:false, reason}——统一转 throw，让调用方外层 catch 弹统一失败弹窗
+    // （「创建房间失败 / 房卡不足」），不再出现「建房成功但没扣卡」的中间态。
+    if (error || !data || !data.ok) {
+      throw new Error((data && data.reason) || (error && error.message) || '创建房间失败');
     }
-    throw new Error('房间号生成失败，请重试');
+    // 兼容原调用方的返回形状：index.js 读 room_no / max_players / duration_min，
+    // roomCards 一并带回（rpc 已扣卡，余额比 globalData 更新，调用方可顺手刷新）。
+    // 服务端回传值优先（桌型钳取后的权威值），缺失才回退客户端入参。
+    return {
+      room_no: data.room_no || data.roomNo,
+      mode,
+      max_players: data.max_players != null ? data.max_players : maxPlayers,
+      duration_min: data.duration_min != null ? data.duration_min : (durationMin || 0),
+      roomCards: data.roomCards
+    };
   },
 
   /**

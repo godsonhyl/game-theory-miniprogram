@@ -601,6 +601,71 @@ const pageCtx = Object.assign({}, cfg, {
     ok(/listRoomReplays/.test(replaySrc), 'replay 页调 auth.listRoomReplays 拉全部复盘');
   }
 
+  /* ---------- 结构守卫：L2 replay 拉取失败不再静默吞（与「暂无」可区分） ----------
+   * _enterRoomMode 的 catch 此前 `rows = []` 无日志：网络失败与非房主查无记录
+   * 不可区分，用户只看到「暂无复盘（仅房主可看）」误以为没资格。守卫三条：
+   *   ① catch 内 console.error 留痕（stage=room-replays + room + err）；
+   *   ② 失败态写 data.roomLoadError（进房时置 false，catch 置 true）；
+   *   ③ wxml 按 roomLoadError 显示「加载失败」空态，「暂无复盘」态排除 roomLoadError。 */
+  {
+    const fs = require('fs');
+    const replaySrc = fs.readFileSync(require('path').join(MP, 'pages', 'replay', 'replay.js'), 'utf8');
+    const replayWxml = fs.readFileSync(require('path').join(MP, 'pages', 'replay', 'replay.wxml'), 'utf8');
+    const roomModeAt = replaySrc.indexOf('_enterRoomMode(room)');
+    ok(roomModeAt >= 0, 'replay.js 可定位 _enterRoomMode(room) 函数体');
+    if (roomModeAt >= 0) {
+      const seg = replaySrc.slice(roomModeAt, roomModeAt + 1600);
+      ok(/catch\s*\(\s*e\s*\)\s*\{[\s\S]{0,300}?console\.error/.test(seg),
+        '_enterRoomMode 的 catch 内 console.error 留痕（不静默吞拉取失败）');
+      ok(/stage:\s*'room-replays'/.test(seg), '失败日志带 stage=room-replays（room + err 一并结构化）');
+      ok(/roomLoadError:\s*true/.test(seg) && /roomLoadError:\s*false/.test(seg),
+        'roomLoadError 状态：失败置 true，成功/空列表路径置 false（wxml 按此区分空态文案）');
+    }
+    ok(replayWxml.indexOf('复盘加载失败') >= 0,
+      'replay.wxml 有加载失败空态文案「复盘加载失败」');
+    ok(/\{\{!roomLoading && !roomLoadError && roomHandCount === 0\}\}/.test(replayWxml),
+      '「暂无复盘」空态排除 roomLoadError（失败不再伪装成「仅房主可看」）');
+  }
+
+  /* ---------- 结构守卫：L5a tryJoin 等待块两个定时器都清理 ----------
+   * 旧实现成功路径只 clear 了 interval，5s 兜底的 setTimeout 残留约 5 秒——
+   * 虽无逻辑危害（resolve 幂等），违反「轮询/定时器要配对清理」约定。
+   * 行为难测（要劫持全局定时器观察 clear 调用），静态守卫兜底。 */
+  {
+    const idxSrc = require('fs').readFileSync(require('path').join(MP, 'pages', 'index', 'index.js'), 'utf8');
+    const at = idxSrc.indexOf('if (!app.globalData.ready) {');
+    ok(at >= 0, 'index.js 可定位 tryJoin 的登录等待块');
+    if (at >= 0) {
+      const seg = idxSrc.slice(at, at + 1200);
+      ok(/clearInterval\(/.test(seg) && /clearTimeout\(/.test(seg),
+        'tryJoin 登录等待块同时清理 interval 与 timeout（成功与超时路径都要清）');
+      ok(/let done = false/.test(seg) && /if \(!done\)/.test(seg),
+        '等待块用 done 标记防双 resolve（interval 先命中后 timeout 再触发不重复 resolve）');
+    }
+  }
+
+  /* ---------- 结构守卫：L5b profile 登录未就绪不拉云端（onCloudReady + ready 守卫） ----------
+   * profile 页此前没有 onCloudReady：onShow 早于 app.login 完成时 globalData.profile
+   * 为 null，照常 loadRecords → 云端无会话报错 → 弹「读取战绩失败」。守卫：
+   *   ① 有 onCloudReady 方法（app.login finally 遍历页面回调）；
+   *   ② loadFromCloud 开头有 ready 守卫（未登录只置 loading，不碰云端、不清本地数据）。 */
+  {
+    const fs2 = require('fs');
+    const profSrc = fs2.readFileSync(require('path').join(MP, 'pages', 'profile', 'profile.js'), 'utf8');
+    ok(/onCloudReady\(\)\s*\{/.test(profSrc), 'profile.js 有 onCloudReady（登录完成后补拉云端）');
+    ok(/onCloudReady\(\)\s*\{[\s\S]{0,120}?this\.loadFromCloud\(\)/.test(profSrc),
+      'onCloudReady 触发 loadFromCloud（登录就绪即拉档案与战绩）');
+    const loadAt = profSrc.indexOf('async loadFromCloud()');
+    ok(loadAt >= 0, 'profile.js 可定位 loadFromCloud 方法体');
+    if (loadAt >= 0) {
+      const seg = profSrc.slice(loadAt, loadAt + 900);
+      ok(/!app\.globalData \|\| !app\.globalData\.ready[\s\S]{0,200}?return/.test(seg),
+        'loadFromCloud 开头有 ready 守卫：登录未完成只置 loading 并 return（不碰云端）');
+      ok(/setData\(\{ loading: true \}\)/.test(seg),
+        'ready 守卫置 loading=true（登录完成后由 onCloudReady 补拉再收起）');
+    }
+  }
+
   if (failures.length === 0) {
     console.log('首页逻辑测试全部通过：' + passes + ' 项断言 ✓');
     process.exit(0);

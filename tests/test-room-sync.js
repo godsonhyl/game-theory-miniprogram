@@ -50,7 +50,7 @@ global.wx = {
   vibrateLong: () => {}
 };
 global.__storage = {};
-global.getApp = () => ({ globalData: { roomCards: 12, userInfo: null }, consumeRoomCard: () => true });
+global.getApp = () => ({ globalData: { roomCards: 12, userInfo: null, ready: true }, consumeRoomCard: () => true });
 
 /* ---------- 内存版云端数据库（按 uid 模拟 RLS） ---------- */
 let currentUid = 'uid_host';
@@ -242,6 +242,100 @@ eq(roomSync.activeSeats([mkRow(2, 0), mkRow(1, 99999), mkRow(3, 5000)], now).map
 eq(roomSync.readySeats([mkRow(1, 0, { ready_hand: 4 }), mkRow(2, 0, { ready_hand: 3 })], 4, now),
   { 1: true }, 'ready_hand 等于下一手手数才算已准备');
 eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离线行的就绪不计入');
+
+/* ---------- M3（2026-12-30 全量 review）：is_host 客户端可写 → 伪造房主广播 ----------
+ * 病根：is_host 是座位行上的普通布尔列，好友可随 join 伪写 is_host:true；
+ * 旧 hostRow() 按「第一条 is_host 行」定位房主，伪造行的 state（含牌局快照）
+ * 会劫持镜像端。修法：hostRow(rows, hostUid) 按 poker_rooms.owner_id 精确
+ * 匹配（table.js 查房间行后传入），服务端 004 触发器强制改写 is_host 兜底。 */
+{
+  const waitState = { kind: 'waiting', seats: [] };
+  const playState = { kind: 'playing', snapshot: { handNo: 9 } };
+  const rows = [
+    // 伪造行排在前面：好友伪写 is_host=true + 假 playing 快照
+    mkRow(3, 0, { owner_id: 'uid_friend', is_host: true, name: '伪冒房主', state: playState }),
+    mkRow(0, 0, { owner_id: 'uid_host', is_host: true, name: '真房主', state: waitState })
+  ];
+  const picked = roomSync.hostRow(rows, 'uid_host');
+  ok(!!picked && picked.owner_id === 'uid_host' && Number(picked.seat) === 0,
+    'M3 hostRow：传 hostUid 时按 owner_id 精确选中真房主行（不被排在前的伪造行劫持）');
+  eq(roomSync.hostStateOf(rows, 'uid_host').kind, 'waiting',
+    'M3 hostStateOf：返回真房主的 waiting 状态（伪造 playing 快照被忽略）');
+  // 旧数据兼容：行 owner 匹配 hostUid 但 is_host=false（004 迁移前的历史行）仍被选中
+  const legacyRows = [
+    mkRow(0, 0, { owner_id: 'uid_host', is_host: false, state: waitState }),
+    mkRow(2, 0, { owner_id: 'uid_friend', is_host: true, state: playState })
+  ];
+  const legacyPicked = roomSync.hostRow(legacyRows, 'uid_host');
+  ok(!!legacyPicked && legacyPicked.owner_id === 'uid_host',
+    'M3 hostRow：owner 匹配但 is_host=false 的历史行照样选中（owner 权威，不看 is_host）');
+  eq(roomSync.hostStateOf(legacyRows, 'uid_host').kind, 'waiting',
+    'M3 hostStateOf：历史仍能读到房主广播（is_host 旧值不影响）');
+  // 不传 hostUid：回退旧口径（第一条 is_host 行）保持兼容
+  ok(roomSync.hostRow(rows).owner_id === 'uid_friend',
+    'M3 hostRow：不传 hostUid 回退旧口径（第一条 is_host 行）——兼容降级路径');
+  // 全不匹配：null
+  ok(roomSync.hostRow(rows, 'uid_absent') === null,
+    'M3 hostRow：hostUid 在行里无匹配时返回 null');
+  ok(roomSync.hostStateOf(rows, 'uid_absent') === null,
+    'M3 hostStateOf：无房主行时广播为 null');
+}
+
+/* ---------- M3 静态守卫：004 迁移确实落库（触发器 + SELECT 收紧） ---------- */
+{
+  const fs = require('fs');
+  const migPath = path.join(__dirname, '..', 'migrations', '004-room-seat-host-guard.sql');
+  let mig004 = '';
+  try { mig004 = fs.readFileSync(migPath, 'utf8'); } catch (e) { mig004 = ''; }
+  ok(mig004.length > 0, 'M3 迁移文件存在：migrations/004-room-seat-host-guard.sql');
+  if (mig004.length > 0) {
+    ok(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+public\.poker_room_seats_guard_host/.test(mig004),
+      'M3 迁移含 guard_host 触发器函数（poker_room_seats_guard_host）');
+    ok(/SECURITY\s+DEFINER/.test(mig004), 'M3 迁移函数声明 SECURITY DEFINER');
+    ok(/NEW\.is_host\s*:=/.test(mig004),
+      'M3 触发器强制改写 NEW.is_host（好友伪写落库前被覆盖）');
+    ok(/CREATE\s+TRIGGER\s+trg_poker_room_seats_host/.test(mig004) &&
+       /BEFORE\s+INSERT\s+OR\s+UPDATE\s+ON\s+public\.poker_room_seats/.test(mig004),
+      'M3 触发器挂在 poker_room_seats 的 BEFORE INSERT OR UPDATE');
+    ok(/COALESCE\(auth\.uid\(\),\s*NEW\.owner_id\)/.test(mig004),
+      'M3 触发器以 auth.uid() 与房间真实 owner 比对（空会话回落 NEW.owner_id）');
+    ok(/status\s*<>\s*'closed'/.test(mig004),
+      'M3 触发器只认未销毁房间（closed 房不再有房主语义）');
+    ok(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+public\.poker_is_room_member/.test(mig004),
+      'M3 迁移含成员判定辅助函数 poker_is_room_member(text)');
+    ok(/FOR\s+SELECT\s+TO\s+authenticated\s+USING\s*\(owner_id\s*=\s*auth\.uid\(\)\s+OR\s+public\.poker_is_room_member\(room_no\)\)/.test(mig004),
+      'M3 SELECT 策略收紧：本人行 OR 同房成员（不再 USING(true) 全库放开）');
+    ok(/DROP\s+POLICY\s+IF\s+EXISTS\s+poker_room_seats_read_room/.test(mig004),
+      'M3 迁移先 DROP 旧 read_room 策略再重建（重跑幂等）');
+    // 守卫不含 USING(true) 的「可执行语句」，注释里的历史引用要剥掉再查
+    const mig004Code = mig004.replace(/--[^\n]*/g, '');
+    ok(!/USING\s*\(\s*true\s*\)/.test(mig004Code),
+      'M3 迁移的可执行语句里不再出现 USING(true)（全库任意读写法已清除，注释里仅留历史对照）');
+    // 客户端契约对齐：room-sync.js 的签名必须带 hostUid（table.js 按此调用）
+    const rsSrc = fs.readFileSync(path.join(MP, 'utils', 'room-sync.js'), 'utf8');
+    ok(/function hostRow\(rows, hostUid\)/.test(rsSrc),
+      'M3 客户端契约：room-sync.js hostRow(rows, hostUid) 签名就位');
+    ok(/function hostStateOf\(rows, hostUid\)/.test(rsSrc) &&
+       /hostRow\(rows, hostUid\)/.test(rsSrc),
+      'M3 客户端契约：hostStateOf(rows, hostUid) 经 hostRow 传递 hostUid');
+    ok(/function buildWaitLayout\(rows, hostState, maxSeats, mySeat, nowMs, hostUid\)/.test(rsSrc),
+      'M3 客户端契约：buildWaitLayout 第 6 参 hostUid 可选（向后兼容）');
+    // M3 接线守卫：table.js 必须真的把 roomOwnerUid 传进去（否则 room-sync 侧
+    // 改好了但页面仍走无 uid 的旧路径，伪造 is_host 行照样劫持）。
+    const tableSrcM3 = fs.readFileSync(tablePath, 'utf8');
+    ok(/this\.roomOwnerUid\s*=\s*roomOwner\s*\|\|\s*null/.test(tableSrcM3),
+      'M3 接线：bootstrapSync 把查到的 roomOwner 存入 this.roomOwnerUid');
+    ok(/roomSync\.hostStateOf\(rows,\s*this\.roomOwnerUid\)/.test(tableSrcM3),
+      'M3 接线：pollOnce 调 hostStateOf 时传 this.roomOwnerUid');
+    ok(/roomSync\.hostRow\(rows,\s*this\.roomOwnerUid\)/.test(tableSrcM3),
+      'M3 接线：pollOnce 好友端调 hostRow 时传 this.roomOwnerUid');
+    const bwCalls = tableSrcM3.match(/roomSync\.buildWaitLayout\([^)]*\)/g) || [];
+    ok(bwCalls.length >= 2 && bwCalls.every(s => /this\.roomOwnerUid\s*$/.test(s.replace(/\)$/, ''))),
+      'M3 接线：renderWait/startGame 两处 buildWaitLayout 都传第 6 参 this.roomOwnerUid（实际 ' + bwCalls.length + ' 处）');
+    ok(!/rows\.filter\(r => r\.is_host\)\[0\]/.test(tableSrcM3),
+      'M3 接线：bootstrapSync 取房主行不再裸用 is_host（改走 roomSync.hostRow(rows, roomOwner)）');
+  }
+}
 
 {
   const hostState = { kind: 'waiting', seats: [{ seat: 1, kind: 'bot', name: '好友1' }] };

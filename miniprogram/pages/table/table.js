@@ -477,6 +477,20 @@ Page({
 
   onLoad(options) {
     const opts = options || {};
+    // 重置模块级 game 与跨页残留实例字段（2026-12-30 全量 review H1）。
+    // game 是模块级单例，onLoad 之前若被上一局/上一页残留赋值，等待室阶段
+    // 切后台回前台会走 render() → game.seatOf 抛错 → catch 清空 seats，把等待室
+    // 座位环抹掉；上一局结算结果也会被写进等待室。这里在分派模式前先复位，
+    // 保证每次进页面都是干净的「等待室态」（phase 由后续 initWaiting/restoreRoom 设置）。
+    game = null;
+    this.pendingRecord = null;
+    this.resultModalHand = -1;
+    this._lastRenderFp = null;
+    this._lastPlayFp = null;
+    this._lastRemoteFp = null;
+    this._collectedHandKey = null;
+    this._uploadedHandKey = null;
+    this.roomOwnerUid = null;
     // 批⑤：SNG 淘汰赛模式（mode=sng）。复用 AI 桌引擎路径，但关闭补筹、
     // 启用淘汰编排（筹码归零即淘汰，最后一人夺冠）。不消耗房卡、无好友同步。
     this.mode = opts.room ? 'friend' : (opts.mode === 'sng' ? 'sng' : 'ai');
@@ -699,7 +713,12 @@ Page({
    */
   onShow() {
     if (wx.setPageOrientation) {
-      setTimeout(() => {
+      // L5（2026-12-30 全量 review）：保存句柄，onUnload 时清理——
+      // 分享面板回前台 → 异步卡在 100ms 延迟中 → 用户直接 unload
+      // 这一拍仍会执行，横屏指令打到已销毁页面。
+      if (this._orientTimer) { clearTimeout(this._orientTimer); this._orientTimer = null; }
+      this._orientTimer = setTimeout(() => {
+        this._orientTimer = null;
         wx.setPageOrientation({ orientation: 'landscape' });
       }, 100);
     }
@@ -742,6 +761,22 @@ Page({
       this.bgRemainSec = Number(this.data.remainSec) || 0;
       this.clearClock();
     }
+    // M2（2026-12-30 全量 review）：补全此前切后台未暂停的定时器，防后台
+    // JS 定时器被挂起后节奏失真、回前台一次性补跑。clearReadyClock 涵盖
+    // readyTimer/autoReadyTimer/botReadyTimers；resultTimer/resultModalTimer
+    // 是结算弹窗时序；publishTimer 是房主广播节流延后 timer（只清 timer，
+    // 不停 heartbeat——心跳是房间语义，后台掉线 15s 判离线是设计如此）。
+    // 房间空闲销毁倒计时（expireTimer/expireWarnTimer）记录剩余后暂停，
+    // 回前台按剩余重挂，避免后台时间被算进 30min 销毁窗口。
+    this.clearReadyClock();
+    this.clearResultTimer();
+    this.clearResultModalTimer();
+    if (this.publishTimer) { clearTimeout(this.publishTimer); this.publishTimer = null; }
+    if (expireTimer || expireWarnTimer) {
+      this._bgExpireRemain = Math.max(0, (this._expireDeadline || 0) - Date.now());
+      this.clearExpire();
+      this.clearExpireWarn();
+    }
   },
 
   /** 回前台：恢复被 onEnterBackground 暂停的一切（幂等：没暂停过就不动） */
@@ -769,11 +804,58 @@ Page({
     }
     // 涨盲定时器（批④）：回前台恢复（按当前盲注级重启倒计时，不补后台漏掉的翻倍）
     if (this.blindIntervalMin && game && !game.result) this.startBlindTimer();
+    // M2（2026-12-30 全量 review）：恢复切后台时暂停的房间空闲销毁倒计时。
+    // 按后台剩余时间重挂 armExpire(remainMs)，保证后台时间不计入 30min 销毁窗口
+    // 也不立即销毁。仅好友房等待室房主侧需要恢复；用后即清 _bgExpireRemain。
+    if (this._bgExpireRemain !== undefined && this.mode === 'friend' && this.roomNo &&
+        this.data.phase === 'waiting' && this.isOwner) {
+      const remain = this._bgExpireRemain;
+      this._bgExpireRemain = undefined;
+      this.armExpire(remain);
+    } else {
+      this._bgExpireRemain = undefined;
+    }
+    // M2：就绪阶段回前台——重启就绪倒计时与 bot/auto 就绪定时器。原实现切后台
+    // 时 clearReadyClock 把这三类都停了，回前台只恢复轮询/看门狗，就绪阶段会
+    // 卡死（30s 倒计时没了、bot 永不自动就绪、单机 autoReady 不代点）。
+    if (this.data.readyPhase) {
+      this.startReadyClock();
+      this._scheduleBotReady();
+      this._scheduleAutoReady();
+    } else if (game && game.result && !this.data.timeUp) {
+      // M2：结算展示阶段回前台——render 末尾的 _renderTail 会按 resultModalHand
+      // 重挂 resultTimer；但若结算弹窗已自动关闭进就绪阶段，上面 readyPhase 分支
+      // 已覆盖。这里只处理「结算已出、弹窗未开/已开」的中间态：重置 resultModalHand
+      // 让 _renderTail 重新调度（showResultModal 有 resultModal 守卫防重复弹）。
+      this.resultModalHand = -1;
+    }
+    // M2：结算弹窗回前台时若仍开着，重挂自动关闭定时器（切后台时被清了）。
+    if (this.data.resultModal) {
+      this.clearResultModalTimer();
+      this.resultModalTimer = setTimeout(() => {
+        this.resultModalTimer = null;
+        this.closeResultModal(true);
+      }, RESULT_MODAL_MS);
+    }
     // 回到页面的下一拍补一次全量刷新（好友端可能错过后台期间的房主广播）
-    if (this.syncLive && this.roomNo) this.pollOnce();
+    if (this.syncLive && this.roomNo) this.pollOnce().catch(e =>
+      // L3（2026-12-30 全量 review）：onLeaveBackground 里 fire-and-forget 的
+      // pollOnce 若被拒绝（进房路径 leaveRoom/超时）会成为未处理的 Promise 拒绝。
+      console.error('[table] 回前台轮询异常', JSON.stringify({
+        stage: 'poll-resume', room: this.roomNo, message: e && e.message
+      })));
     // 重新武装当前行动者：我的倒计时 / 好友超时起点 / AI 调度（onEnterBackground 已停掉）
     this.resumeEngine();
-    this.render();
+    // 仅在牌局进行中才全量 render（2026-12-30 全量 review H1）：等待室阶段
+    // game=null，render 顶部守卫已会直接 return；这里再显式判一次，避免等待室
+    // 走到 render 末尾的 _renderTail（含 publishPlay/writePlayState 路径）。
+    // resumeEngine 内部已有 !game 守卫，render 顶部也有，此处双保险。
+    if (this.data.phase === 'playing' && game) {
+      this.render();
+    } else if (this.data.phase === 'waiting') {
+      // 等待室回前台：刷新等待室布局（房主广播/本地座位可能因后台期间变化）
+      this.renderWait();
+    }
   },
 
   /**
@@ -1001,6 +1083,16 @@ Page({
    */
   async bootstrapSync() {
     if (this.mode !== 'friend' || !this.roomNo) return;
+    // M1（2026-12-30 全量 review）：冷启动直进 table 时，app.js 的 login() 可能
+    // 尚未完成（globalData.ready 仍为 false）→ roomSync.poll / auth.findRoom /
+    // ensureProfile 都会失败 → catch 里 stopSync + syncLive=false，本局好友房
+    // 永久降级本地。这里先等登录就绪再继续，5s 上限防 onLaunch 卡死时空等。
+    // _bootstrapping 防重入：onCloudReady 重试与原 onLoad 调用不会重叠。
+    if (this._bootstrapping) return;
+    this._bootstrapping = true;
+    try {
+      await this.waitCloudReady();
+    } catch (e) { /* waitCloudReady 内部已兜底超时，不阻断 */ }
     try {
       let rows = [];
       try { rows = await roomSync.poll(this.roomNo); } catch (e) { rows = []; }
@@ -1023,6 +1115,11 @@ Page({
         const r = await auth.findRoom(this.roomNo);
         roomOwner = r && r.owner_id ? r.owner_id : null;
       } catch (e) { roomOwner = null; }
+      // M3（2026-12-30 全量 review）：记住真实房主 uid，后续 hostStateOf / hostRow /
+      // buildWaitLayout 都按 owner_id 精确匹配房主行，不信任客户端可写的 is_host
+      // （004 触发器兜底，但客户端仍按 uid 口径自洽）。取不到（旧库/网络异常）时
+      // 为 null，room-sync 回退旧的 is_host 口径。
+      this.roomOwnerUid = roomOwner || null;
       let myUid = null;
       try {
         const p = await auth.ensureProfile();
@@ -1041,7 +1138,8 @@ Page({
       // ensureProfile 已在上面调用过（顺带把登录态里的档案补齐，否则 myName 只能回落兜底名）
       const name = auth.myName(this.isOwner ? '房主' : '好友');
       // 买入额：房主沿用上次选择（重进房间不重置），好友入座时再选
-      const mineRow = rows.filter(r => r.is_host)[0];
+      // M3：房主行按 owner_id 匹配（不传 uid 回退 is_host，兼容测试/旧库）
+      const mineRow = roomSync.hostRow(rows, roomOwner);
       const joinStack = this.isOwner && mineRow && mineRow.stack ? mineRow.stack : DEFAULT_BUY_IN;
       // 座位：房主优先沿用自己残留的行座位（离开时行未删干净的场景）
       if (this.isOwner && mineRow && Number(mineRow.seat) >= 0) seat = Number(mineRow.seat);
@@ -1068,13 +1166,58 @@ Page({
       this.setData({ syncLive: false, seatHint: '' });
       console.error('[table] 跨设备同步不可用，已降级本地模式',
         JSON.stringify({ stage: 'bootstrap-sync', message: e && e.message }));
+    } finally {
+      this._bootstrapping = false;
     }
+  },
+
+  /**
+   * 等待云端登录就绪（M1 2026-12-30 全量 review）：app.js onLaunch→login() 是
+   * 异步的，冷启动直进 table 时 globalData.ready 可能仍为 false。bootstrapSync
+   * 不等就跑 roomSync.poll/auth.findRoom 会全部失败、永久降级本地。
+   * 每 200ms 轮询 globalData.ready，5s 上限防 onLaunch 卡死时空等。
+   * ready 已为 true 时立即 resolve（零等待）。
+   */
+  waitCloudReady(maxMs) {
+    const limit = (typeof maxMs === 'number' && maxMs > 0) ? maxMs : 5000;
+    return new Promise(resolve => {
+      if (app && app.globalData && app.globalData.ready) { resolve(); return; }
+      const start = Date.now();
+      const t = setInterval(() => {
+        if ((app && app.globalData && app.globalData.ready) || Date.now() - start >= limit) {
+          clearInterval(t);
+          resolve();
+        }
+      }, 200);
+    });
+  },
+
+  /**
+   * 云端登录就绪回调（M1 2026-12-30 全量 review）：app.js login() 完成后会遍历
+   * 当前页面调 onCloudReady。冷启动直进好友房时，若 bootstrapSync 已因登录未
+   * 就绪而降级本地（syncLive=false），登录完成后这里重试一次 bootstrapSync。
+   * _bootstrapping 防重入：登录就绪时若 bootstrapSync 仍在跑（waitCloudReady
+   * 已返回但后续步骤未完），不重复触发。
+   */
+  onCloudReady() {
+    if (this.mode !== 'friend' || !this.roomNo) return;
+    if (this.syncLive) return;   // 同步已活，无需重试
+    if (this._bootstrapping) return;   // bootstrapSync 正在跑，不重复
+    this.bootstrapSync();
   },
 
   startPolling() {
     this.stopPolling();
     if (!this.syncLive || !this.roomNo) return;
-    this.pollTimer = setInterval(() => { this.pollOnce(); }, roomSync.SYNC.POLL_MS);
+    // L3（2026-12-30 全量 review）：setInterval 回调里 fire-and-forget 的
+    // pollOnce 若被拒绝会在定时器回调里形成未处理的 Promise 拒绝（真机
+    // 会以 unhandledrejection 上报）。这里不静默吞错——console.error 记录
+    // 后交由 _syncWasLive/心跳机制自愈。
+    this.pollTimer = setInterval(() => {
+      this.pollOnce().catch(e => console.error('[table] 轮询异常', JSON.stringify({
+        stage: 'poll-interval', room: this.roomNo, message: e && e.message
+      })));
+    }, roomSync.SYNC.POLL_MS);
   },
 
   stopPolling() {
@@ -1146,7 +1289,7 @@ Page({
     }
     try {
       this.roomRows = rows;
-      const st = roomSync.hostStateOf(rows);
+      const st = roomSync.hostStateOf(rows, this.roomOwnerUid);
       this.hostState = st;
 
       if (this.isOwner) {
@@ -1164,7 +1307,7 @@ Page({
       }
 
       // ---- 好友端 ----
-      const host = roomSync.hostRow(rows);
+      const host = roomSync.hostRow(rows, this.roomOwnerUid);
       if (!host) {
         if (this.sawHost) {
           // 房主行消失（离开/解散）→ 退回首屏
@@ -1206,6 +1349,13 @@ Page({
         return;
       }
       this.enterRemote(st);
+    } catch (e) {
+      // L3（2026-12-30 全量 review）：第二段 try 此前无 catch——轮询处理期间的
+      // 同步异常会变成未处理的 Promise 拒绝（房主分支的 applyFriendAction /
+      // 好友分支的 enterRemote 抛错均无人接）。此处兜底记日志，不再向上抛。
+      console.error('[table] 轮询处理异常', JSON.stringify({
+        stage: 'poll-handle', room: this.roomNo, message: e && e.message
+      }));
     } finally {
       this._polling = false;
     }
@@ -1215,7 +1365,7 @@ Page({
   renderWait() {
     if (this.data.phase !== 'waiting') return;
     const source = this.syncLive
-      ? roomSync.buildWaitLayout(this.roomRows, this.hostState, this.maxSeats, this.roomSeat)
+      ? roomSync.buildWaitLayout(this.roomRows, this.hostState, this.maxSeats, this.roomSeat, undefined, this.roomOwnerUid)
       : (this.data.waitSeats || []);
     const seats = this.buildWaitSeats(source);
     const occupiedCount = seats.filter(s => s.occupied).length;
@@ -2422,13 +2572,17 @@ Page({
    * 30 分钟到点销毁；提前 5 分钟逐秒显示「X 后自动解散」，让房主有时间拉人，
    * 而不是到点突然被踢。两个计时器：expireTimer 管销毁，expireWarnTimer 管提示。
    */
-  armExpire() {
+  armExpire(remainMs) {
     this.clearExpire();
     this.clearExpireWarn();
     if (this.mode === 'friend' && this.roomNo) {
-      this._expireDeadline = Date.now() + ROOM_TTL_MS;
-      expireWarnTimer = setTimeout(() => this.tickExpireWarn(), ROOM_TTL_MS - IDLE_WARN_MS);
-      expireTimer = setTimeout(() => this.destroyRoom(), ROOM_TTL_MS);
+      // M2（2026-12-30 全量 review）：可选 remainMs 参数——切后台回前台时按
+      // 后台剩余时间重挂，而不是重置满 30min。无参时维持原「新建房间挂满 30min」语义。
+      const ttl = (typeof remainMs === 'number' && remainMs > 0) ? remainMs : ROOM_TTL_MS;
+      this._expireDeadline = Date.now() + ttl;
+      const warnDelay = Math.max(0, ttl - IDLE_WARN_MS);
+      expireWarnTimer = setTimeout(() => this.tickExpireWarn(), warnDelay);
+      expireTimer = setTimeout(() => this.destroyRoom(), ttl);
     }
   },
 
@@ -2723,7 +2877,7 @@ Page({
       };
       // 有跨设备同步时按云端布局组局（真人行 + 机器人）；否则用本地等待室布局
       let source = this.syncLive
-        ? roomSync.buildWaitLayout(this.roomRows, this.hostState, this.maxSeats, this.roomSeat)
+        ? roomSync.buildWaitLayout(this.roomRows, this.hostState, this.maxSeats, this.roomSeat, undefined, this.roomOwnerUid)
         : (this.data.waitSeats || []);
       // ⚠️ 权威端（房主/AI 桌）用本地等待室的电脑玩家补齐云端布局。
       //  房主点「添加电脑玩家」后 publishWait 是异步写云端的，而 hostState 要等
@@ -3164,10 +3318,12 @@ Page({
     });
 
     // 到点也记一笔战绩（盈亏 = 结束时相对起始筹码的变化）
+    // H2（2026-12-30 全量 review）：tableId 改用 _recordTableId() 统一口径，
+    // SNG 模式（roomNo 为空）不再误落 'ai'，与 endGame 的 SNG 分支一致。
     const meP = game.seatOf(this.mySeat);
     if (meP) {
       this.pendingRecord = {
-        tableId: this.roomNo || 'ai',
+        tableId: this._recordTableId(),
         handNo: game.handNo,
         seat: this.mySeat,
         hole: meP.hole.map(c => P.cardToCode(c)).join(' '),
@@ -3187,8 +3343,16 @@ Page({
       return;
     }
     if (!game) return;
+    // H3（2026-12-30 全量 review）：筹码按模式/原买入重置，与 startGame 对齐。
+    // 原实现硬编码 stack: 1000：SNG 应为 SNG_START_STACK=2000；AI/好友房应沿用
+    // 各座位原买入（buyInOf(mode, startStacks/buyInStack)），否则「再来一局」后
+    // 筹码口径与开局不一致（SNG 起始 2000、好友房按入座买入）。
     const players = game.players.map(p => ({
-      id: p.id, name: p.name, seat: p.seat, stack: 1000,
+      id: p.id, name: p.name, seat: p.seat,
+      stack: this.mode === 'sng' ? SNG_START_STACK
+        : buyInOf(this.mode,
+            this.startStacks[p.seat] !== undefined ? this.startStacks[p.seat]
+              : (this.buyInStack[p.seat] !== undefined ? this.buyInStack[p.seat] : DEFAULT_BUY_IN)),
       isHuman: !!p.isHuman, style: p.style
     }));
     // 批⑤修复：SNG「再来一局」须重置赛制状态——sngPlacement 只在 startGame 初始化，
@@ -3200,6 +3364,25 @@ Page({
       this._sngEnding = false;   // 复位终局幂等位：不复位则第二局的 endGame 在入口早退，整局无结算/无存档
       if (players.length) this.sngNextPlace = players.length;
     }
+    // H3（2026-12-30 全量 review）：复位赛制/生命状态——原实现缺这些复位会导致
+    // 上一局的离场者/leftPlayers 残留进新一局结算单、myStanding/pendingSit 残留致
+    // 新一局隐藏底牌/操作、pending map 污染下局落位、_rebuyAskedHand 跨局残留。
+    this.leftPlayers = [];
+    this.pendingSitMap = {};
+    this.pendingJoinMap = {};
+    this.pendingMove = null;
+    this.pendingJoin = null;
+    this.pendingBotSeat = null;
+    this.pendingKickBots = {};
+    this.myStanding = false;
+    this.pendingSit = false;
+    this.standingMap = {};
+    this.readyMap = {};
+    this._rebuyAskedHand = -1;
+    this._myRebuyPending = { hand: -1, add: 0 };
+    // 按新 players 重算 botSeats（id 以 'bot' 开头）：踢人/加人后保持与档案对齐
+    this.botSeats = {};
+    players.forEach(p => { if (p.id && p.id.indexOf('bot') === 0) this.botSeats[p.seat] = true; });
     // 读人统计同样复位（P 全量 review 2026-12-30）：字段本义是「本局会话的滚动
     // 样本」，但「再来一局」= 全新对局——沿用上一整局的 VPIP/翻后桶会把已不再
     // 适用的对手画像带进新一局（尤其 SNG 名次清零后筹码重置、打法风格通常也变）。
@@ -3216,12 +3399,24 @@ Page({
         turn: { fold: 0, call: 0, raise: 0 },
         river: { fold: 0, call: 0, raise: 0 }
       };
-      this._lastRenderFp = null;   // 复位统计字段后指纹必须失效（v 段已变），否则首帧被跳过
     }
+    // H3：所有模式的渲染/写库/镜像指纹一律复位——原实现只复位 ai/sng 的
+    // _lastRenderFp，好友房本地模式（非 remoteMode 但 mode==='friend'）的
+    // _lastPlayFp/_lastRemoteFp 残留会让首帧被跳过、写库漏发。
+    this._lastRenderFp = null;
+    this._lastPlayFp = null;
+    this._lastRemoteFp = null;
+    // H2：每手收割/上传幂等键随新局复位
+    this._collectedHandKey = null;
+    this._uploadedHandKey = null;
     this.setData({ summary: null, timeUp: false, clockPendingEnd: false });
     this.pendingTimeUp = false;
     this.initGame(players);   // startHand 内部会清理就绪状态
+    // H3：与 startGame 对齐——启动时长倒计时与涨盲定时器。
+    // 原实现缺 startBlindTimer，导致「再来一局」后 _bbCap 未重算、永不涨盲
+    // （blindIntervalMin 非 0 时定时器没挂上，盲注永远停在初始级）。
     this.startClock();
+    this.startBlindTimer();
   },
 
   onSummaryClose() {
@@ -3231,9 +3426,11 @@ Page({
   /** 转发内容：好友房带房间号，好友点开即自动加入 */
   onShareAppMessage() {
     // 批⑦：若刚分享了高光，title 带高光摘要（「我在博弈论打出了皇家同花顺！」）
-    if (this._shareHighlightTitle) {
-      const title = this._shareHighlightTitle;
-      this._shareHighlightTitle = null;   // 一次性：分享后清掉，下次回到默认
+    // L5（2026-12-30 全量 review）：一致读改抽成帮助函数——此前只有转发消费
+    // _shareHighlightTitle、朋友圈分支不消费，两次分享同一高光标题退化为
+    // 一次有效；两个入口共用一个消费口避免行为漂移。
+    const hlTitle = this._consumeShareHighlightTitle();
+    if (hlTitle) {
       /* 高光分享直达复盘（2026-10-20 修复「点分享链接看不到那局战况」）。
        * 旧 path 固定 /pages/index/index，点开只有 title 没有内容——接收者
        * 只能进首页干瞪眼。病根：分享卡的数据（replayStore/highlightStore）
@@ -3249,9 +3446,9 @@ Page({
        *   · AI 局：数据纯本机，没有任何可直达的云端载体，退回首页默认 path。
        *     强行跳本机 replay 页对接收者只有一句「复盘记录不存在」。 */
       if (this.mode === 'friend' && this.roomNo) {
-        return { title: title, path: '/pages/index/index?room=' + this.roomNo };
+        return { title: hlTitle, path: '/pages/index/index?room=' + this.roomNo };
       }
-      return { title: title, path: '/pages/index/index' };
+      return { title: hlTitle, path: '/pages/index/index' };
     }
     if (this.mode === 'friend') {
       return {
@@ -3262,6 +3459,13 @@ Page({
     return { title: this._shareTitle(), path: '/pages/index/index' };
   },
 
+  /** L5：高光标题一次性消费——读出即清空，两个分享入口共用防漂移 */
+  _consumeShareHighlightTitle() {
+    const t = this._shareHighlightTitle || null;
+    this._shareHighlightTitle = null;
+    return t;
+  },
+
   /** 分享标题：SNG 与 AI 对战分开（二者都是本机引擎，但赛制不同） */
   _shareTitle() {
     return this.mode === 'sng' ? '博弈论 · SNG 淘汰赛' : '博弈论 · AI 对战';
@@ -3269,6 +3473,15 @@ Page({
 
   /** 分享到朋友圈：好友房带房间号（max/dur 由 tryJoin 查房间行补齐，不塞 query） */
   onShareTimeline() {
+    // L5（2026-12-30 全量 review）：朋友圈分支同样消费一次高光标题——
+    // 与转发口径一致（一次性，分享后回到默认），好友房保留 room query。
+    const hlTitle = this._consumeShareHighlightTitle();
+    if (hlTitle) {
+      if (this.mode === 'friend' && this.roomNo) {
+        return { title: hlTitle, query: 'room=' + this.roomNo };
+      }
+      return { title: hlTitle };
+    }
     if (this.mode === 'friend') {
       return {
         title: '来「博弈论」和我打一局，房间号 ' + this.roomNo,
@@ -3295,6 +3508,21 @@ Page({
     this.stopSync();
     // 系统返回手势 / 页面被直接销毁时静默存快照，保证下次进入能续局
     this.saveSnapshot();
+    // L5（2026-12-30 全量 review）：onShow 的 100ms 延迟横屏锁定若还挂在
+    // 事件队列里，销毁页后仍会执行——这里清掉待执行的句柄。
+    if (this._orientTimer) { clearTimeout(this._orientTimer); this._orientTimer = null; }
+    // 复位模块级 game 与跨页残留实例字段（2026-12-30 全量 review H1）：
+    // game 是模块级单例，onUnload 后若不置 null，下一次 onLoad 进入页面时
+    // 仍会读到上一局的 game（含 result），等待室阶段切后台回前台会把上一局
+    // 座位写进等待室。saveSnapshot 已在上一行用完 game，这里清掉不影响快照。
+    game = null;
+    this.pendingRecord = null;
+    this.resultModalHand = -1;
+    this._lastRenderFp = null;
+    this._lastPlayFp = null;
+    this._lastRemoteFp = null;
+    this._collectedHandKey = null;
+    this._uploadedHandKey = null;
   },
 
   initGame(players, snap) {
@@ -3370,6 +3598,10 @@ Page({
     this.resultModalHand = -1;   // 新一手允许重新调度结算弹窗（手数可能轮回重置）
     winStreaks = {};             // 连胜计数随新手清零（设计 §2.2：连胜徽章只活到下一手）
     this._winFxSeats = [];
+    // H2（2026-12-30 全量 review）：每手收割/上传幂等键随新手牌复位，
+    // 否则上一手的键会挡住本手首次收割（键相同的情况：handNo 轮回重置）。
+    this._collectedHandKey = null;
+    this._uploadedHandKey = null;
     this.setData({ spark: null, flyOut: [], flyIn: [], winFx: '', streaks: {} });
     // 中途入座 / 换座 / 补电脑玩家：本手结束、下一手发牌前落位
     this.applyPendingSeats();
@@ -3588,16 +3820,25 @@ Page({
       .filter(s => this.sngPlacement[s] === 1)
       .map(Number)[0];
     if (championSeat !== undefined && this.data.soundOn) sfx.play('champion');
-    // 收割夺冠高光徽章（仅我夺冠时）
+    // 收割夺冠高光徽章（仅我夺冠时）。
+    // H2 收尾（2026-12-30 全量 review）：终局链路 _sngCheckFinalize → endGame →
+    // _sngCheckFinalize 会进本函数两次（endGame 内补齐存活者名次那次），原实现
+    // 没有幂等守卫 → 同一场 SNG 重复入档一条 sng_win。复用 _collectedHandKey
+    // （独立键前缀，与 showResultModal 的 handNo#type#len 键错开）只收割一次；
+    // startHand/restartGame/onLoad/onUnload 已复位该键。
     if (championSeat === this.mySeat && game.result) {
-      highlightStore.addHighlight(game, this.mySeat, 'sng', 'sng_win', 0);
-      // 新高光解锁即时反馈（P1-6，与 showResultModal 收割点同口径）。
-      const first = highlightStore.listAll().filter(r => r.type === 'sng_win').length === 1;
-      wx.showToast({
-        title: '🏆 新高光：SNG 夺冠' + (first ? '（首次）' : ''),
-        icon: 'none',
-        duration: 2500
-      });
+      const sngKey = ['sng_win', game.handNo, (game.events || []).length].join('#');
+      if (this._collectedHandKey !== sngKey) {
+        this._collectedHandKey = sngKey;
+        highlightStore.addHighlight(game, this.mySeat, 'sng', 'sng_win', 0);
+        // 新高光解锁即时反馈（P1-6，与 showResultModal 收割点同口径）。
+        const first = highlightStore.listAll().filter(r => r.type === 'sng_win').length === 1;
+        wx.showToast({
+          title: '🏆 新高光：SNG 夺冠' + (first ? '（首次）' : ''),
+          icon: 'none',
+          duration: 2500
+        });
+      }
     }
     // 若游戏尚未 over，由 endGame 收尾结算（按名次而非净值）。
     // 关键：不判 game.result——SNG 终局常发生在「最后一手 startHand 即 skipToShowdown
@@ -3732,6 +3973,11 @@ Page({
   // 渲染与引擎严格解耦：render 内任何异常都只降级本帧画面并打日志，
   // 绝不向上抛——否则 startHand→render→advance 链路断掉，牌局无声冻结。
   render() {
+    // 等待室守卫（2026-12-30 全量 review H1）：等待室不跑引擎（game=null），
+    // 等待室布局由 renderWait 负责；切后台回前台若不拦，下面 game.seatOf 会
+    // 抛 TypeError → catch 分支清空 seats/waitSeats，等待室座位环被抹掉。
+    // readyPhase 期间 phase 仍为 'playing'，照常走渲染。
+    if (!game || this.data.phase !== 'playing') return;
     try {
       // 氛围基线：缓存「上一帧」的注额/池作为本帧 diff 的对照。
       // _snapBaseline 在这里把 this._base 刷成本帧值，供下一帧比对；
@@ -5083,17 +5329,14 @@ Page({
     const myLost = me ? Math.max(0, (me.committed || 0) - myGain) : 0;
     const won = res.winners.indexOf(this.mySeat) !== -1;
 
-    // 准备上云的战绩记录
-    this.pendingRecord = {
-      tableId: this.roomNo || 'ai',
-      handNo: game.handNo,
-      seat: this.mySeat,
-      hole: me ? me.hole.map(c => P.cardToCode(c)).join(' ') : '',
-      board: game.board.map(c => P.cardToCode(c)).join(' '),
-      handType: (game.showdownReveal[this.mySeat] && game.showdownReveal[this.mySeat].name) || (won ? '获胜' : '未中牌'),
-      net: myGain - myLost,
-      won
-    };
+    // H2（2026-12-30 全量 review）：buildResult 改为纯函数——不再在此处
+    // 写 this.pendingRecord。原实现把 pendingRecord 赋值当副作用埋在这里，
+    // 被 render（每帧 result 字段）、showResultModal、onShowMyCards 反复调用，
+    // 每次都重写 pendingRecord；链路 afterAct→3s 后 showResultModal→
+    // closeResultModal(true)→enterReadyPhase→finishReadyPhase→uploadRecord
+    // 会令同一手战绩重复上传（migrations/001 的 poker_record_hand 非幂等）。
+    // pendingRecord 现在由 afterAct 在每手首次结算时构造一次（_buildPendingRecord），
+    // 这里只返回纯展示结构。
 
     return {
       title: res.type === 'showdown' ? '摊牌结算' : '牌局结束',
@@ -5124,6 +5367,38 @@ Page({
       }));
       wx.showToast({ title: '战绩同步失败，不影响本局', icon: 'none' });
     }
+  },
+
+  /**
+   * 战绩记录的 tableId（H2 2026-12-30 全量 review）：SNG 统一 'sng'，其余按
+   * 房间号 / 'ai' 兜底。原 buildResult/endGame 各处硬编码 `this.roomNo || 'ai'`，
+   * SNG 模式 roomNo 为空会落到 'ai'，与 endGame 的 'sng' 分裂。
+   */
+  _recordTableId() {
+    return this.mode === 'sng' ? 'sng' : (this.roomNo || 'ai');
+  },
+
+  /**
+   * 构造一手战绩记录（H2 2026-12-30 全量 review）：从 buildResult 抽出的纯
+   * 副作用构造器，由 afterAct 在每手首次结算时调用一次（_uploadedHandKey 幂等）。
+   * 字段口径与原 buildResult 内的 pendingRecord 完全一致。
+   */
+  _buildPendingRecord() {
+    if (!game || !game.result) return null;
+    const me = game.seatOf(this.mySeat);
+    const myGain = game.result.awards.filter(a => a.seat === this.mySeat).reduce((s, a) => s + a.amount, 0);
+    const myLost = me ? Math.max(0, (me.committed || 0) - myGain) : 0;
+    const won = game.result.winners.indexOf(this.mySeat) !== -1;
+    return {
+      tableId: this._recordTableId(),
+      handNo: game.handNo,
+      seat: this.mySeat,
+      hole: me ? me.hole.map(c => P.cardToCode(c)).join(' ') : '',
+      board: game.board.map(c => P.cardToCode(c)).join(' '),
+      handType: (game.showdownReveal[this.mySeat] && game.showdownReveal[this.mySeat].name) || (won ? '获胜' : '未中牌'),
+      net: myGain - myLost,
+      won
+    };
   },
 
   /** 'As' → 'A♠'；'Th' → '10♥'（实现见 utils/table-format） */
@@ -5545,12 +5820,44 @@ Page({
   afterAct() {
     this.render();
     if (game.result) {
-      this.uploadRecord();
+      // H2（2026-12-30 全量 review）：每手战绩只构造+上传一次。
+      // 原 buildResult 在 render/showResultModal/onShowMyCards 里被反复调用，
+      // 每次都重写 pendingRecord；链路 afterAct→3s 后 showResultModal→
+      // closeResultModal(true)→enterReadyPhase→finishReadyPhase→uploadRecord
+      // 会令同一手重复上传（poker_record_hand 非幂等，累计加倍）。
+      // 这里用每手幂等键 _uploadedHandKey 守卫：同一手无论 afterAct 被调多少次
+      // （AI 行动/好友代行/我行动最终都汇到这里），pendingRecord 只构造一次。
+      // 权威端（!remoteMode）才上传；镜像端不跑引擎、无 game.events 全量，
+      // 上传由房主端负责（房主 afterAct 已覆盖所有本地结算路径）。
+      if (!this.remoteMode) {
+        const key = this._handResultKey();
+        if (this._uploadedHandKey !== key) {
+          this._uploadedHandKey = key;
+          this.pendingRecord = this._buildPendingRecord();
+          this.uploadRecord();
+        }
+      }
       // 亮牌展示 → 结算弹窗的时序由 render 末尾统一调度（本地端与镜像端同路径，
       // 见 scheduleResultModal），这里不再另挂定时器，避免双份调度互相踩。
       return;
     }
     this.advance();
+  },
+
+  /**
+   * 一手结算的幂等键（H2 2026-12-30）：用于 afterAct 内「每手只构造+上传一次
+   * pendingRecord」。键含 mode/roomNo/handNo/结果类型/events 长度，同一手多次
+   * afterAct（AI/好友/我动作各自触发）键相同 → 不重复构造；下一手 handNo 变化
+   * 或结果类型变化时键不同 → 重新构造。events 长度兜底防「同 handNo 不同局」
+   * （极少见，但 startHand 失败重发可能复用手数）。
+   */
+  _handResultKey() {
+    if (!game || !game.result) return null;
+    return [
+      this.mode, this.roomNo || '', game.handNo,
+      game.result.type || '',
+      (game.events || []).length
+    ].join('#');
   },
 
   /** 清除结算展示定时器（跳过 / 发新手牌 / 退出页面时） */
@@ -5576,37 +5883,44 @@ Page({
     if (this.data.resultModal) return;
     // 收割本局到复盘缓存：仅本机权威端跑引擎时才缓存（镜像端无 game.events
     // 全量；观战/中途退出价值低不缓存）。失败静默（体验优化，不阻断结算）。
+    // H2（2026-12-30 全量 review）：每手只收割一次——用户手动点「查看结算」
+    // 重开弹窗、或 resultModalTimer 自动关闭后又点开时，同手不能重复入库。
+    // 用 _collectedHandKey（含 handNo + 结果类型 + events 长度）幂等守卫。
     if (game && game.events && game.events.length && game.result && !this.remoteMode) {
-      replayStore.addReplay(game, this.mySeat, this.data.mode);
-      // 云端落库复盘（仅好友房、权威端）：把本局逐街事件流存到 poker_hand_replays，
-      // 供「进房看每局复盘」。失败静默降级——复盘是体验增强，绝不懈怠结算主流程。
-      if (this.roomNo) {
-        const payload = replayStore.buildReplayPayload(game, this.mySeat, this.data.mode);
-        if (payload) {
-          auth.saveHandReplay(this.roomNo, game.handNo, payload).catch(e =>
-            console.error('[table] 复盘云端落库失败', JSON.stringify({ room: this.roomNo, hand: game.handNo, err: e && e.message })));
+      const collectKey = [game.handNo, game.result.type || '', (game.events || []).length].join('#');
+      if (this._collectedHandKey !== collectKey) {
+        this._collectedHandKey = collectKey;
+        replayStore.addReplay(game, this.mySeat, this.data.mode);
+        // 云端落库复盘（仅好友房、权威端）：把本局逐街事件流存到 poker_hand_replays，
+        // 供「进房看每局复盘」。失败静默降级——复盘是体验增强，绝不懈怠结算主流程。
+        if (this.roomNo) {
+          const payload = replayStore.buildReplayPayload(game, this.mySeat, this.data.mode);
+          if (payload) {
+            auth.saveHandReplay(this.roomNo, game.handNo, payload).catch(e =>
+              console.error('[table] 复盘云端落库失败', JSON.stringify({ room: this.roomNo, hand: game.handNo, err: e && e.message })));
+          }
         }
-      }
-      // 高光时刻判定与存档：同样仅权威端（镜像端无 game.result.evals 全量）。
-      // 判定规则在此处（store 层只存不判）——此时 game.result.evals/winners 已算完、
-      // winStreaks 已被 renderAmbience 的 _bumpStreaks 更新（先于 showResultModal）、
-      // events 完整。失败静默（体验优化，与 replay 同口径）。
-      const hl = this._detectHighlight();
-      if (hl) {
-        highlightStore.addHighlight(game, this.mySeat, this.data.mode, hl.type, hl.streak);
-        // 新高光解锁即时反馈（P1-6）：入档后 listAll 已含本条，数同类型条数=1 即「首次」。
-        // 一手最多一条（_detectHighlight 单返回，优先级见函数头注释），toast 不用排队。
-        const HIGHLIGHT_LABEL = {
-          royal_flush: '皇家同花顺', quads: '四条', streak5: '五连胜',
-          bluff_success: '诈唬成功', sng_win: 'SNG 夺冠'
-        };
-        const label = HIGHLIGHT_LABEL[hl.type] || '高光时刻';
-        const first = highlightStore.listAll().filter(r => r.type === hl.type).length === 1;
-        wx.showToast({
-          title: '🏆 新高光：' + label + (first ? '（首次）' : ''),
-          icon: 'none',
-          duration: 2500
-        });
+        // 高光时刻判定与存档：同样仅权威端（镜像端无 game.result.evals 全量）。
+        // 判定规则在此处（store 层只存不判）——此时 game.result.evals/winners 已算完、
+        // winStreaks 已被 renderAmbience 的 _bumpStreaks 更新（先于 showResultModal）、
+        // events 完整。失败静默（体验优化，与 replay 同口径）。
+        const hl = this._detectHighlight();
+        if (hl) {
+          highlightStore.addHighlight(game, this.mySeat, this.data.mode, hl.type, hl.streak);
+          // 新高光解锁即时反馈（P1-6）：入档后 listAll 已含本条，数同类型条数=1 即「首次」。
+          // 一手最多一条（_detectHighlight 单返回，优先级见函数头注释），toast 不用排队。
+          const HIGHLIGHT_LABEL = {
+            royal_flush: '皇家同花顺', quads: '四条', streak5: '五连胜',
+            bluff_success: '诈唬成功', sng_win: 'SNG 夺冠'
+          };
+          const label = HIGHLIGHT_LABEL[hl.type] || '高光时刻';
+          const first = highlightStore.listAll().filter(r => r.type === hl.type).length === 1;
+          wx.showToast({
+            title: '🏆 新高光：' + label + (first ? '（首次）' : ''),
+            icon: 'none',
+            duration: 2500
+          });
+        }
       }
     }
     // G3 已随行内「复盘看牌」撤销（2026-10-17）退役：replayDate 不再供任何 WXML
@@ -5786,17 +6100,34 @@ Page({
       if (me && me.isHuman && !me.sittingOut && me.stack < game.bb) this.openRebuy();
     }
 
-    list.forEach(x => {
+    // M2（2026-12-30 全量 review）：bot 就绪与单机 autoReady 定时器抽成
+    // helper，enterReadyPhase 与 onLeaveBackground（就绪阶段回前台）共用，
+    // 避免复制口径导致回前台后 bot 永不自动就绪、单机 autoReady 不代点。
+    this._scheduleBotReady(list);
+    this._scheduleAutoReady();
+  },
+
+  /**
+   * 挂 bot 自动就绪定时器（M2 2026-12-30 全量 review）：enterReadyPhase 与
+   * onLeaveBackground 就绪阶段回前台共用。1.5~4s 内逐个 markReady。
+   * clearReadyClock 会清掉 botReadyTimers，故回前台需重挂。
+   */
+  _scheduleBotReady(list) {
+    if (!this.data.readyPhase) return;
+    (list || this.data.readyList || []).forEach(x => {
       if (!x.isBot) return;
       const delay = 1500 + Math.random() * 2500;
       this.botReadyTimers.push(setTimeout(() => this.markReady(x.seat, true), delay));
     });
+  },
 
-    // 单机自动续局宽限：AI/SNG 桌我在座时，READY_AUTO_SEC 后自动替我点一次
-    // 「准备就绪」（连续对局去每手点击摩擦）。此前无论 bot 多快就绪，都必须
-    // 等真人手点才能发下一手。宽限只是代点——我仍在座、走 onReadyTap 同一路径
-    // 计票；30s 真超时自动站起的硬口径与 finishReadyPhase 的真人就绪断言不动。
-    // 好友房（房主多人/镜像端）不挂：多人节奏由每个真人自己掌控。
+  /**
+   * 挂单机自动续局宽限定时器（M2 2026-12-30 全量 review）：enterReadyPhase 与
+   * onLeaveBackground 就绪阶段回前台共用。AI/SNG 桌我在座时 READY_AUTO_SEC 后
+   * 自动替我点一次「准备就绪」。好友房不挂（多人节奏由各真人自己掌控）。
+   */
+  _scheduleAutoReady() {
+    if (!this.data.readyPhase) return;
     if (this.mode !== 'friend' && this.seatedOf(this.mySeat)) {
       this.autoReadyTimer = setTimeout(() => {
         this.autoReadyTimer = null;

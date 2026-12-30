@@ -25,7 +25,7 @@ npm run visual:render           # 只渲染到 scripts/visual/out/，不比对
 npm run visual:update           # 确认画面变化符合预期后更新基线
 ```
 
-测试全部是自研断言脚本（无 jest/mocha），**统一放在仓库根 `tests/`**（2026-12-29 目录整理从 miniprogram/ 与根目录收拢而来），直接 `node tests/xxx.js` 运行，失败项会打印 label。跑单个测试：`node tests/test-room-sync.js` 或对应 npm script。`npm test` = 12 个脚本全跑（2580 项断言），分两类：**行为/格式校验**（引擎 test-core / 牌桌页 test-miniprogram-logic / 房卡 test-cards（名字历史遗留，内容不是牌面）/ 云规范 test-cloud-integration / 首页 test-index-logic / 跨设备同步 test-room-sync / SDK test-sdk-load / JS 语法 check-js-syntax / WXML check-wxml / 打包规则 check-pack-rules / 视觉回归工具自检 visual/selftest）与**云端迁移护栏 check-cloud-migration**（见下）。改动后必须过。断言数是硬口径——改动后新增/删除断言要在 commit message 里说明。截图脚本（`visual/run.js`、`visual/compare.js`）依赖本机 Chrome 与基线图，**故意不并入 `npm test`**，跑 `npm run visual` 单独执行；`visual/selftest.js` 是纯 JS，已并入 `npm test`。
+测试全部是自研断言脚本（无 jest/mocha），**统一放在仓库根 `tests/`**（2026-12-29 目录整理从 miniprogram/ 与根目录收拢而来），直接 `node tests/xxx.js` 运行，失败项会打印 label。跑单个测试：`node tests/test-room-sync.js` 或对应 npm script。`npm test` = 13 个脚本全跑（`tests/` 下 8 个 test-*.js + `scripts/` 下 4 个 check-*.js + `visual/selftest.js`，合计 13 个套件），分两类：**行为/格式校验**（引擎 test-core / 牌桌页 test-miniprogram-logic / 房卡 test-cards（名字历史遗留，内容不是牌面）/ 云规范 test-cloud-integration / 首页 test-index-logic / 跨设备同步 test-room-sync / SDK test-sdk-load / 存储层 `poker_room_seats` 守卫 test-store-seat-gap / JS 语法 check-js-syntax / WXML check-wxml / 打包规则 check-pack-rules / 视觉回归工具自检 visual/selftest）与**云端迁移护栏 check-cloud-migration**（见下）。改动后必须过。断言数是硬口径——改动后新增/删除断言要在 commit message 里说明。截图脚本（`visual/run.js`、`visual/compare.js`）依赖本机 Chrome 与基线图，**故意不并入 `npm test`**，跑 `npm run visual` 单独执行；`visual/selftest.js` 是纯 JS，已并入 `npm test`。
 
 ## 目录结构与双树结构（易踩坑）
 
@@ -35,14 +35,15 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 仓库根
 ├── core/poker-core.js        # 引擎源
 ├── miniprogram/              # 小程序源码（唯一上传源）
-├── tests/                    # 全部 7 个 test-*.js（test-core / test-miniprogram-logic / test-cards /
-│                             #   test-cloud-integration / test-index-logic / test-room-sync / test-sdk-load）
-├── scripts/                  # check-*.js、pack-rules.js、gen-*.js、minify-vendor.js
+├── tests/                    # 全部 8 个 test-*.js（test-core / test-miniprogram-logic / test-cards /
+│                             #   test-cloud-integration / test-index-logic / test-room-sync / test-sdk-load /
+│                             #   test-store-seat-gap）
+├── scripts/                  # check-*.js、pack-rules.js、gen-*.js、minify-vendor.js（scripts 下 4 个 check-* + visual/selftest 亦并入 npm test）
 │   ├── visual/               # 视觉回归（baseline/ 进版本库，out/ gitignored）
 │   └── repro/                # 历史 bug 复现脚本（留档，不维护）
 ├── prototype/                # index.html 浏览器原型 + previews/ 历史设计预览
 ├── docs/                     # 全部文档（编码规范 / 服务端化蓝图 / review / plans/ / 发布指引 / DEPLOY / README-体验版上传）
-├── migrations/               # 云端 rpc 迁移 SQL
+├── migrations/               # 云端 rpc 迁移 SQL（000 基础表 / 001 房卡战绩 / 002 房间复盘 / 003 计账加固 / 004 房主位与成员读保护）
 ├── pack.js / upload.js       # 打包 / 上传入口（package.json scripts 调用）
 └── project.config.json / package.json / .gitignore / .gitattributes / README.md / CLAUDE.md
 ```
@@ -56,7 +57,7 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 
 ### 引擎（core/poker-core.js）
 
-纯逻辑德州扑克引擎（UMD 包装，CommonJS + 全局双导出），零 DOM/网络依赖，~1660 行。要点：
+纯逻辑德州扑克引擎（UMD 包装，CommonJS + 全局双导出），零 DOM/网络依赖，~1780 行（实际 `wc -l` 1777）。要点：
 
 - 牌编码 `0..51`：`rank = id >> 2, suit = id & 3`；金额一律整数筹码。
 - 随机源可注入 seed（xorshift128+），同 seed 同动作序列 → 同结果（事件溯源回放的基础，`game.events` 记录全量）。
@@ -64,7 +65,7 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 - `RANK_NAMES`（机读码，定长单字符）与 `RANK_DISPLAY`（UI 显示，T→10）职责严格分离，不可合并——`codeToCard` 等编解码依赖定长。
 - 客户端定位：引擎仅做预渲染与 UI 反馈；现有实现为演示态，权威逻辑跑在「房主端」，上线底线是迁服务端。
 
-### 牌桌页权威/镜像模型（pages/table/table.js，~6250 行，核心页面）
+### 牌桌页权威/镜像模型（pages/table/table.js，~6620 行，核心页面）
 
 - **AI 对战 / 好友房房主端**：引擎跑在本机（权威端）。
 - **好友房好友端（remoteMode）**：不跑引擎，把房主广播的快照镜像成本地 game 对象，按「我 = 本地 0 号位」重映射座位，复用同一套渲染与操作逻辑；动作经 room-sync 上行，房主消化后随下一帧广播。
@@ -104,20 +105,21 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 - **seq 按座位分道**（不是房主单一全局水位）：`pendingActions(rows, appliedSeqBySeat)` 用「行座位 → 已应用 seq」的映射，seq 只区分同一行内动作的新旧，慢钟设备好友的动作不会被别家高 seq 永久跳过。
 - **座位伪冒断言**：`applyFriendAction` 一律以行内 `rowSeat` 为准，payload `seat` 与行座位不符即整条丢弃——好友不能替他人行动。
 - **房主心跳僵死检测**：房主行存在但心跳超 `OFFLINE_MS` 起计，超 `HOST_STALE_EXIT_MS`（30s 宽限）仍未恢复 → 好友端判房间僵死自动退出。
-- 已知边界：快照含真人底牌，防作弊需服务端引擎（已议定封存，见 room-sync.js 头注释与 `docs/服务端化蓝图.md`）；room-sync 无 chat 字段，镜像端收不到好友间聊天。
+- **房主行权威（M3，2026-12-30）**：`poker_room_seats.is_host` 是客户端可写列，好友可伪写它冒充房主广播。双保险：`room-sync.js` 的 `hostRow(rows, hostUid)` / `hostStateOf(rows, hostUid)` / `buildWaitLayout(..., hostUid)` 按 `poker_rooms.owner_id` 精确匹配（`table.js` bootstrapSync 把 `auth.findRoom().owner_id` 存 `this.roomOwnerUid` 传入，取不到时回退旧 `is_host` 口径）；服务端 `004` 迁移的 BEFORE 触发器按房间真实 owner 强制改写 `NEW.is_host`，并把 SELECT 策略收紧为「本人行 OR 同房成员（`poker_is_room_member`）」。
+- 已知边界：快照含真人底牌，防作弊需服务端引擎（已议定封存，见 room-sync.js 头注释与 `docs/服务端化蓝图.md`）。好友快捷语不走独立同步通道：room-sync 的动作 schema 无 chat 字段，聊天由**房主广播快照透传**——`writePlayState` 把 `chatLog` 末尾 N 条塞进 state.chats（table.js 快照组装处），镜像端 `enterRemote` 按座次重映射后回放进本地聊天面板，且只回放白名单快捷语（CHAT_TEXT_SET 过滤，系统消息由镜像端本地生成避免重复）。
 - **房间生命周期**（2026-10-22 三连 bug 的根因口径，改退出/关房逻辑前必读）：`auth.findRoom` 只查 `status='active'`；`closeRoom`（rpc `poker_close_room`）有对战→'ended' 保留 7 天、无对战→'closed' 立即消失（好友点链接「房间不存在」+ 首页「我的房间」消失都是 'closed' 的直接后果）。**「房主离开 ≠ 解散房间」**：等待室房主独自空等按返回会弹「解散/保留」显式确认（旧实现无条件 closeRoom，建房→发链接→按返回这一高频动作会静默炸房；弹窗异常兜底走「保留」——不可逆销毁不进静默兜底；有他人入座不弹，房主不能单方面解散已在局的房间）；`leaveRoom(dissolve)` 的 `dissolve !== false` 判据保证既有调用点零影响。**分享链接 path 只带 room 不带 max/dur**：桌型权威在云端房间行（分享者本机值可能过期），由 `index.js` 的 `tryJoin` 查 `findRoom` 后拼进 table URL（`max_players`/`duration_min`），好友端首帧即画对桌型，不等房主广播纠偏。
 
 ### 云服务（utils/cloud.js + WorkBuddy SDK）
 
-- 表：`poker_profiles` / `poker_records`（RLS 按用户隔离）、`poker_rooms`（按房号公开读）、`poker_room_seats`（同步座位）、`poker_hand_replays`（每局复盘，仅房主可读）、`poker_card_ledger`（房卡发放/扣减流水；蓝图文档里叫 `poker_card_grants`，**迁移与 mock 的实际表名是 `poker_card_ledger`**）。
+- 表：`poker_profiles` / `poker_records`（RLS 按用户隔离）、`poker_rooms`（按房号公开读；**客户端直插已 REVOKE，建房唯一入口是 rpc `poker_create_room`**——原子完成建房+扣卡+流水，token=room_no 幂等）、`poker_room_seats`（同步座位；**`is_host` 由触发器按 `poker_rooms.owner_id` 强制，客户端伪造会被覆盖——004；SELECT 策略收紧为同房成员可读（`poker_is_room_member`）**）、`poker_hand_replays`（每局复盘，仅房主可读）、`poker_card_ledger`（房卡发放/扣减流水；蓝图文档里叫 `poker_card_grants`，**迁移与 mock 的实际表名是 `poker_card_ledger`**）。
 - 登录链路：`wx.login` → `signInWithWechat(code, appid)`，客户端不接触 AppSecret。
-- **写操作 rpc 迁移护栏**：`migrations/` 存服务端函数 SQL（001 房卡/战绩 4 个 rpc + 002 房间保留/复盘 5 个 rpc，共 9 个）；`scripts/check-cloud-migration.js` 静态校验 auth.js 调用的每个 rpc 名都能在 migrations/ 找到 CREATE FUNCTION（防改名失联），`--sql` 打印可粘到云端验证函数真实存在的 SQL（npm test mock 掉 cloud 层，rpc 缺失测不出来——commit ce1516a 的历史事故）。凡是让客户端新增/改调云端 rpc 的改动，必须同步落 migrations/ 并在云端执行。**换云端应用 = 换空库**，001+002 必须对着新应用重跑（见 `DEPLOY-体验版.md` 一之二）。
+- **写操作 rpc 迁移护栏**：`migrations/` 存服务端函数 SQL（001 房卡/战绩 4 个 rpc + 002 房间保留/复盘 5 个 rpc + 003 计账加固 1 个 rpc（`poker_create_room` 原子建房扣卡），共 10 个；004 无 rpc，是触发器 + SELECT 策略加固）；`scripts/check-cloud-migration.js` 静态校验 auth.js 调用的每个 rpc 名都能在 migrations/ 找到 CREATE FUNCTION（防改名失联），`--sql` 打印可粘到云端验证函数真实存在的 SQL（npm test mock 掉 cloud 层，rpc 缺失测不出来——commit ce1516a 的历史事故）。凡是让客户端新增/改调云端 rpc 的改动，必须同步落 migrations/ 并在云端执行。**换云端应用 = 换空库**，000 → 001 → 002 → 003 → 004 必须对着新应用按序重跑（见 `DEPLOY-体验版.md` 一之二）。
 - 安全红线：endpoint/publishableKey 是仅有的可放前端的配置；**禁止手写 `wx.request` 访问 `/.cloud/**`**（绕过凭证注入）；insert 不得携带 `owner_id`（服务端 `auth.uid()` 决定）。`test:cloud` 会校验这些规范及隐私声明与实际调用精确一致。
-- **房卡与签到已走 rpc 事务**（不再是客户端乐观锁）：`poker_consume_room_card`（token 幂等）、`poker_claim_daily`（服务端 `current_date` 做幂等键）、`poker_claim_hands`（FOR UPDATE 抢占）、`poker_record_hand`（流水 + 累计同事务）；`poker_profiles` 列权限已收口——表级 UPDATE 已 REVOKE，客户端只能改 `nickname`/`avatar_url`（PostgreSQL 列级 REVOKE 无效，必须先撤表级再按列 GRANT）。`claimStatus` 的 `dailyReady` 只读 `profile.last_checkin` 做乐观展示，真正资格由 rpc 幂等决定。
+- **房卡与签到已走 rpc 事务**（不再是客户端乐观锁）：`poker_consume_room_card`（token 幂等）、`poker_claim_daily`（服务端 `current_date` 做幂等键）、`poker_claim_hands`（FOR UPDATE 抢占）、`poker_record_hand`（流水 + 累计同事务）、`poker_create_room`（SECURITY DEFINER 原子建房+扣卡+流水）；`poker_profiles` 列权限已双重收口——表级 UPDATE 已 REVOKE（001，客户端只能改 `nickname`/`avatar_url`），INSERT 亦只 GRANT `(nickname, avatar_url)`（003，堵「自建档案擅定 `room_cards` 初值」的篡改口子；PostgreSQL 列级 REVOKE 无效，必须先撤表级再按列 GRANT）。`claimStatus` 的 `dailyReady` 只读 `profile.last_checkin` 做乐观展示，真正资格由 rpc 幂等决定。
 
 ### 其余 utils
 
-`table-geometry.js`（座位环几何纯函数，见牌桌页一节）、`room-snapshot.js`（退出续局，本地缓存，纯体验优化）、`sfx.js`（WebAudio 实时合成音效，零资源文件，异常全部静默）、`settings.js`（本地存储，不进云）、`auth.js`（登录 + 房卡/签到/战绩 rpc 调用 + 房间生命周期 rpc + 房间/复盘查询）、`bot-profiles.js` / `advisor.js` / `style-analyzer.js` / `chart-stats.js`（见「页面与牌桌模式」）、`replay-store.js` / `highlight-store.js` / `sng-store.js`（本地存档三件）、`puzzles.js`（每日一题题库 + 高光构造题）、`workbuddy-cloud-diagnostics.js`。
+`table-format.js` / `table-view.js` / `opponent-signal.js` / `ai-schedule.js`（2026-12-30 从 table.js 抽出的纯函数模块：展示格式化与动作文案 / 视图派生 diffActLabels·markBest·buildStyleBars / 读人反制折算 adjustTightByVpip·shrinkPostSignal / AI 调度位置因子·诈唬聊天率；table.js 保留同名薄转发）、`table-geometry.js`（座位环几何纯函数，见牌桌页一节）、`room-snapshot.js`（退出续局，本地缓存，纯体验优化）、`sfx.js`（WebAudio 实时合成音效，零资源文件，异常全部静默）、`settings.js`（本地存储，不进云）、`auth.js`（登录 + 房卡/签到/战绩 rpc 调用 + 房间生命周期 rpc + 房间/复盘查询）、`bot-profiles.js` / `advisor.js` / `style-analyzer.js` / `chart-stats.js`（见「页面与牌桌模式」）、`replay-store.js` / `highlight-store.js` / `sng-store.js`（本地存档三件）、`puzzles.js`（每日一题题库 + 高光构造题）、`workbuddy-cloud-diagnostics.js`。
 
 ## 测试方法
 
@@ -144,7 +146,7 @@ npm run visual:update           # 确认画面变化符合预期后更新基线
 - `docs/review-2026-10-15.md`：全项目评审报告 + 修复记录（残余 CRITICAL/HIGH 均已修复，含每项修复的设计取舍；后续工作先查这里避免重蹈覆辙）。
 - `docs/服务端化蓝图.md`：房卡货币化前必须实施的服务端改造清单（**文内表名 `poker_card_grants` 与实际迁移的 `poker_card_ledger` 不一致，后者为准**）。
 - `docs/plans/`：三期设计文档（牌桌互动、复盘教学风格分析、服务端权威化第一期 SQL）。
-- `docs/DEPLOY-体验版.md`：体验版部署清单与「换云端应用必做的四件事」。
+- `docs/DEPLOY-体验版.md`：体验版部署清单与「换云端应用必做的五件事」。
 - `docs/发布指引.md`：打包/上传/CI 三条路径与文件索引（§七 已对齐新目录）。
 - `docs/README-体验版上传.md`：开发者工具上传体验版的分步操作（§八 已对齐新目录）。
 - `scripts/visual/README.md`：视觉回归原理、用法与判定口径。

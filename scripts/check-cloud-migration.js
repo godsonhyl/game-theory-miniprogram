@@ -1,7 +1,7 @@
 /**
  * 云端迁移落地检查（服务端权威化的护栏）
  *
- * 背景：commit ce1516a 起把 auth.js 的写入口陆续改成调用云端 rpc（现为 9 个），
+ * 背景：commit ce1516a 起把 auth.js 的写入口陆续改成调用云端 rpc（现为 10 个，003 新增 poker_create_room），
  * 但**数据库迁移没有同步执行**过一次 —— 客户端调用时 rpc 根本不存在。
  * 而 auth.js 对 rpc 失败是 `throw` 无降级，导致建房扣卡 / 每日领卡等核心流程直接失败。
  *
@@ -78,12 +78,40 @@ const migText = migFiles
 });
 
 /* ---------- 4) 列权限收口必须按「先撤表级、再按列授权」的顺序 ---------- */
-// PostgreSQL 陷阱：列级 REVOKE 是无效的（列级权限是追加授权不是限制），
+// PostgreSQL 陷阱：列级 REVOKE 无效的（列级权限是追加授权不是限制），
 // 必须先 REVOKE 表级 UPDATE，再 GRANT 具体列。锁死这个形态防止回退。
 ok(/REVOKE\s+UPDATE\s+ON\s+public\.poker_profiles\s+FROM\s+authenticated/i.test(migText),
   '迁移里有「先撤表级 UPDATE」这一步（列级 REVOKE 在 PG 下无效，只撤列等于没撤）');
 ok(/GRANT\s+UPDATE\s*\(\s*nickname\s*,\s*avatar_url\s*\)\s+ON\s+public\.poker_profiles\s+TO\s+authenticated/i.test(migText),
   '迁移里按列重新授权 nickname/avatar_url（收口后客户端只能改这两列）');
+
+/* ---------- 4b) 建档 INSERT 列权限收口（003，review M4a） ----------
+ * 与 4 同一套路：表级 INSERT 不收口，攻击者可在建档 insert 里夹带
+ * room_cards:999999 直接绕过房卡。列级 REVOKE 无效 → 必须先撤表级再
+ * 按列 GRANT。锁死 003 的收口形态：只允许 nickname/avatar_url 两列。 */
+ok(/REVOKE\s+INSERT\s+ON\s+public\.poker_profiles\s+FROM\s+authenticated/i.test(migText),
+  '迁移里有「先撤表级 INSERT」（否则建档 insert 可夹带 room_cards 绕过房卡）');
+ok(/GRANT\s+INSERT\s*\(\s*nickname\s*,\s*avatar_url\s*\)\s+ON\s+public\.poker_profiles\s+TO\s+authenticated/i.test(migText),
+  '建档 INSERT 只按列授权 nickname/avatar_url（其余列走 DEFAULT，房卡不能由客户端塞）');
+
+/* ---------- 4c) 原子建房 rpc + 房间直插通道收回（003，review M4b） ----------
+ * 此前客户端直接 insert poker_rooms 再另调扣卡：两步非原子，跳过 rpc
+ * 直插就能免卡建房。003 的两道收口都要在：rpc 本体（auth.createRoom 调用
+ * 的 poker_create_room 已被第 2 节通用守卫覆盖 CREATE FUNCTION +
+ * SECURITY DEFINER）+ REVOKE 表级 INSERT（直插通道整体收回）。rpc 内必须
+ * 真的扣卡——扣卡记账落 poker_card_ledger，缺流水等于白建。 */
+ok(/REVOKE\s+INSERT\s+ON\s+public\.poker_rooms\s+FROM\s+authenticated/i.test(migText),
+  '迁移里收回 poker_rooms 的表级 INSERT（建房只能走 rpc，防免卡直插）');
+(function () {
+  const m = migText.match(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?poker_create_room\s*\([\s\S]*?\$fn\$([\s\S]*?)\$fn\$/i);
+  ok(!!m, 'poker_create_room 的函数体可定位（$fn$ 块）');
+  if (m) {
+    ok(/poker_card_ledger/.test(m[1]) && /'consume_room'/.test(m[1]),
+      'poker_create_room 在同事务内扣卡并记 poker_card_ledger 流水（reason=consume_room）');
+    ok(/v_room/.test(m[1]) && /token/.test(m[1]),
+      '扣卡流水 token 用房间号（与 poker_consume_room_card 幂等口径一致）');
+  }
+})();
 
 /* ---------- 5) 流水表与幂等唯一键 ---------- */
 ok(/CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?public\.poker_card_ledger/i.test(migText),
@@ -116,10 +144,20 @@ if (showSql) {
   console.log("       p.prosecdef AS security_definer");
   console.log("  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace");
   console.log(" WHERE n.nspname = 'public' AND p.proname LIKE 'poker%' ORDER BY p.proname;\n");
-  console.log('-- 2) 权限矩阵（profile_update_table 必须为 false）');
+  console.log('-- 2) 权限矩阵（profile_update_table / profile_insert / rooms_insert 必须为 false）');
   console.log("SELECT has_table_privilege('authenticated','public.poker_profiles','UPDATE') AS profile_update_table,");
   console.log("       has_table_privilege('authenticated','public.poker_profiles','INSERT') AS profile_insert,");
+  console.log("       has_table_privilege('authenticated','public.poker_rooms','INSERT') AS rooms_insert,");
   console.log("       has_table_privilege('authenticated','public.poker_card_ledger','SELECT') AS ledger_select;");
+  console.log('\n-- 3) 列级 INSERT 只剩两列（期望 avatar_url, nickname）:');
+  console.log("SELECT column_name FROM information_schema.column_privileges");
+  console.log(" WHERE table_schema='public' AND table_name='poker_profiles'");
+  console.log("   AND grantee='authenticated' AND privilege_type='INSERT' ORDER BY column_name;");
+  console.log('\n-- 4) 004 触发器 + 成员读策略（期望 trg_poker_room_seats_host / 两分支 read_room）:');
+  console.log("SELECT tgname FROM pg_trigger");
+  console.log(" WHERE tgrelid = 'public.poker_room_seats'::regclass AND NOT tgisinternal;");
+  console.log("SELECT policyname, cmd, qual FROM pg_policies");
+  console.log(" WHERE schemaname='public' AND tablename='poker_room_seats';");
   console.log('');
 }
 

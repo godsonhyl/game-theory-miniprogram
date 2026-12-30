@@ -3,6 +3,8 @@
  *
  * 覆盖「房卡不足怎么办」这条路径：
  *  - 发放（每日领取 / 对局奖励）与扣减（创建房间）全部走 rpc（服务端权威化第一期）
+ *  - 建房原子化（003 收口）：auth.createRoom 走 rpc poker_create_room，
+ *    验卡 + 生成房间号 + insert poker_rooms + 扣卡 + 记流水同一事务完成
  *  - 每日只能领一次（rpc 幂等：唯一约束 (owner_id, token='daily:<日期>')）
  *  - 对局奖励按累计手数发放且有单次上限，FOR UPDATE 抢占并发只发一批
  *  - 并发双领防护：rpc 在服务端事务内原子完成，客户端不再有「两段提交」中间态
@@ -11,7 +13,7 @@
  *  - 流水落表：poker_card_ledger 有对应 reason 的记录（delta/reason/token/balance_after）
  *  - 首页有可点的领卡入口（WXML 静态检查）
  *
- * ⚠️ 与真实 SQL 契约对齐（migrations/001-server-authoritative-cards.sql）：
+ * ⚠️ 与真实 SQL 契约对齐（migrations/001 + 003）：
  *  - 表名是 poker_card_ledger（不是文档旧名 poker_card_grants），列模型也不同：
  *      (id, owner_id, delta, reason, token, balance_after, created_at)
  *    reason ∈ consume_room | daily | hand_bonus；正=发卡、负=扣卡；token 为幂等键。
@@ -24,6 +26,13 @@
  *      poker_consume 幂等命中 → {ok:true, roomCards, reason:'幂等命中'}
  *      poker_consume 成功 → {ok:true, roomCards}
  *    首页 index.js 的领取 handler 据此改判 gained>0 而非 ok（避免给已领用户 toast「+0 张房卡」）。
+ *  - 003 原子建房 rpc 契约（migrations/003-accounting-hardening.sql）：
+ *      poker_create_room 房卡不足 → {ok:false, reason:'房卡不足', roomCards}（不建房间不扣卡）
+ *      poker_create_room 成功 → {ok:true, room_no, roomCards, max_players, duration_min}
+ *    语义：余额校验（FOR UPDATE）→ 生成 6 位房号（撞唯一约束重试 5 次）→
+ *    insert poker_rooms → 扣 1 张卡 + 记流水（token=room_no，与 consume 同一
+ *    幂等口径）→ 全在同一事务。客户端 index.js 建房后再调 consumeRoomCard(1,
+ *    room_no) 是幂等确认（token 命中唯一索引 → 返回余额不二次扣）。
  *
  * 用内存版 cloud.database + rpc 派发模拟云端表与 PostgreSQL 函数，避免依赖真实网络。
  */
@@ -69,7 +78,9 @@ let ledgerSeq = 1;           // poker_card_ledger 的 id 序列
 
 const DEFAULTS = {
   poker_profiles: { room_cards: 12, total_hands: 0, total_wins: 0, total_net: 0, last_checkin: '', bonus_base: 0 },
-  poker_rooms: { mode: 'friend', max_players: 6, duration_min: 0, status: 'open' }
+  // 000-base-tables.sql 的列基线：mode='friend' / status='active'（DEFAULTS 在
+  // makeQuery 的 insert 分支套用；003 后客户端已不能直插此表，仅 rpc mock 用）
+  poker_rooms: { mode: 'friend', max_players: 6, duration_min: 0, status: 'active' }
 };
 
 const MOCK_UID = 'mock_uid';
@@ -264,6 +275,61 @@ const rpcHandlers = {
   },
 
   /**
+   * 原子建房（migrations/003，review M4b）：验卡 + 房号生成（撞唯一重试 5 次）
+   * + insert poker_rooms + 扣 1 卡 + 记流水，同一事务（mock 中天然串行）。
+   * 契约：不足 → {ok:false, reason:'房卡不足', roomCards}（不建房间不扣卡）；
+   *       成功 → {ok:true, room_no, roomCards, max_players, duration_min}。
+   * 流水 token = room_no：与 poker_consume_room_card 同一幂等口径，客户端
+   * 建房后的幂等确认调用（index.js onCreateRoom）命中后返回余额不二次扣。
+   */
+  poker_create_room(args) {
+    const p = getProfile();
+    if (!p) return { data: null, error: { message: '档案不存在' } };
+
+    // 余额校验（FOR UPDATE 同事务）：不足 → 不建房间、不扣卡
+    if ((p.room_cards || 0) < 1) {
+      return { data: { ok: false, reason: '房卡不足', roomCards: p.room_cards }, error: null };
+    }
+
+    // 桌型钳取（服务端权威）：人数 2..9 默认 6，时长 >= 0 默认 0
+    const vMax = Math.min(9, Math.max(2, args.p_max != null ? Math.round(Number(args.p_max) || 6) : 6));
+    const vDur = Math.max(0, Number(args.p_dur) || 0);
+
+    // 生成 6 位房间号，撞唯一（同 owner 房间号重复）重试最多 5 次
+    let roomNo = null;
+    for (let i = 0; i < 5; i++) {
+      const cand = String(Math.floor(100000 + Math.random() * 900000));
+      const clash = store.poker_rooms.some(r => r.room_no === cand);
+      if (!clash) { roomNo = cand; break; }
+    }
+    if (!roomNo) {
+      return { data: { ok: false, reason: '房间号生成失败，请重试' }, error: null };
+    }
+
+    // insert poker_rooms（003 后客户端无直插权限，只有 rpc 能写）
+    store.poker_rooms.push({
+      id: seq++,
+      owner_id: MOCK_UID,             // 服务端 auth.uid() 填
+      room_no: roomNo,
+      mode: 'friend',
+      max_players: vMax,
+      duration_min: vDur,
+      status: 'active',
+      created_at: new Date().toISOString()
+    });
+
+    // 同一事务扣 1 张卡 + 记流水（token = room_no）
+    const bal = p.room_cards - 1;
+    p.room_cards = bal;
+    store.poker_card_ledger.push({
+      id: ledgerSeq++, owner_id: MOCK_UID, delta: -1,
+      reason: 'consume_room', token: roomNo, balance_after: bal,
+      created_at: new Date().toISOString()
+    });
+    return { data: { ok: true, room_no: roomNo, roomCards: bal, max_players: vMax, duration_min: vDur }, error: null };
+  },
+
+  /**
    * 战绩上报：insert poker_records + update poker_profiles 累计统计。
    * p_row 不含 owner_id，由服务端 auth.uid() 填。返回 to_json(v_rec) 即插入的行。
    */
@@ -446,6 +512,66 @@ Module.prototype.require = origRequire;
       '同 room_no 扣卡流水只有 1 条（幂等防重扣）');
   }
 
+  /* ---------- 原子建房 rpc（poker_create_room，003 收口） ----------
+   * ① 有卡：createRoom 成功 → poker_rooms 新增 1 行 + 扣 1 卡 + ledger 有
+   *    token=room_no 的 consume_room(-1)；返回的对象兼容旧调用方形状。
+   * ② 无卡：拒绝且不建房间不扣卡（poker_rooms 行数不变、ledger 无新流水）。
+   * ③ 幂等确认：建房后 index.js 仍调 consumeRoomCard(1, room_no) → 命中
+   *    同一 (owner_id, token) 流水，ok:true + reason 含「幂等」、余额不再变。
+   * ④ 桌型钳取：越界参数被服务端收口到 2..9 / >=0。 */
+  {
+    const roomsBefore = store.poker_rooms.length;
+    const ledgerBefore = store.poker_card_ledger.length;
+    const me4 = await auth.ensureProfile();
+    me4.room_cards = 5;
+
+    // ① 有卡建房：原子完成，返回房间对象
+    const room1 = await auth.createRoom('friend', 6, 30);
+    ok(/^\d{6}$/.test(room1.room_no), 'createRoom 返回 6 位房间号: ' + room1.room_no);
+    eq(room1.mode, 'friend', '房间对象带 mode=friends（兼容旧调用方形状）');
+    eq(room1.max_players, 6, '房间对象带 max_players=6');
+    eq(room1.duration_min, 30, '房间对象带 duration_min=30');
+    eq(room1.roomCards, 4, 'rpc 已扣 1 卡，返回余额 4');
+    eq(store.poker_rooms.length, roomsBefore + 1, '建房成功：poker_rooms 新增 1 行');
+    eq((await auth.ensureProfile()).room_cards, 4, '建房后档案余额 4（rpc 内扣卡）');
+    const rowBuilt = store.poker_rooms.filter(r => r.room_no === room1.room_no)[0];
+    ok(!!rowBuilt && rowBuilt.status === 'active' && rowBuilt.owner_id === MOCK_UID,
+      'poker_rooms 行 status=active、owner_id 由服务端 auth.uid() 填');
+    ok(store.poker_card_ledger.some(g => g.reason === 'consume_room' && g.delta === -1 && g.token === room1.room_no),
+      'rpc 路径：建房扣卡流水落表（reason=consume_room、token=room_no、delta=-1）');
+    const built1 = store.poker_card_ledger.filter(g => g.token === room1.room_no)[0];
+    eq(built1 && built1.balance_after, 4, '建房流水 balance_after = 4');
+
+    // ③ 幂等确认：index.js 建房后的 consumeRoomCard(1, room_no) 不二次扣
+    const confirm1 = await auth.consumeRoomCard(1, room1.room_no);
+    ok(confirm1.ok === true && (confirm1.reason || '').indexOf('幂等') >= 0,
+      '建房后的幂等确认调用命中（不二次扣）：' + JSON.stringify(confirm1));
+    eq(confirm1.roomCards, 4, '幂等确认后余额仍 4');
+    eq(store.poker_card_ledger.filter(g => g.token === room1.room_no).length, 1,
+      '同 room_no 流水仍只有 1 条（建房+确认合计不重复扣）');
+
+    // ④ 桌型钳取：服务端钳取后 auth.createRoom 返回的是 rpc 回传值（不是入参回声）
+    const room2 = await auth.createRoom('friend', 9, 0);
+    eq(room2.max_players, 9, 'rpc 内人数钳取 2..9（9 人桌合法）');
+    eq(room2.duration_min, 0, '不限时（0）合法：duration_min=0');
+    eq((await auth.ensureProfile()).room_cards, 3, '第二间房再扣 1 卡（余额 3）');
+
+    // ② 无卡建房：拒绝且不建房间、不扣卡
+    const roomsBefore2 = store.poker_rooms.length;
+    const ledgerBefore2 = store.poker_card_ledger.length;
+    const me5 = await auth.ensureProfile();
+    me5.room_cards = 0;
+    let rejected = null;
+    try { await auth.createRoom('friend', 6, 30); }
+    catch (e) { rejected = e; }
+    ok(!!rejected, '房卡不足时 createRoom 抛错（rpc 业务失败转 throw）');
+    ok(!!rejected && rejected.message.indexOf('房卡不足') >= 0,
+      '拒绝原因透传 rpc reason:「' + (rejected && rejected.message) + '」');
+    eq(store.poker_rooms.length, roomsBefore2, '房卡不足：poker_rooms 不新增行');
+    eq(store.poker_card_ledger.length, ledgerBefore2, '房卡不足：无新扣卡流水');
+    eq((await auth.ensureProfile()).room_cards, 0, '房卡不足：余额仍为 0');
+  }
+
   /* ---------- 并发双领防护（rpc 事务原子，不再有客户端两段中间态） ---------- */
   {
     // 重置到干净的并发起点
@@ -528,6 +654,24 @@ Module.prototype.require = origRequire;
     ok(authSrc.indexOf('poker_claim_hands') >= 0, 'auth.js 调用 rpc poker_claim_hands');
     ok(authSrc.indexOf('poker_consume_room_card') >= 0, 'auth.js 调用 rpc poker_consume_room_card');
     ok(authSrc.indexOf('poker_record_hand') >= 0, 'auth.js 调用 rpc poker_record_hand');
+    // 003 收口：建房走 rpc，不再直接 insert poker_rooms（免卡直插通道已收回）
+    ok(authSrc.indexOf('poker_create_room') >= 0, 'auth.js 建房走 rpc poker_create_room（003 原子化）');
+    const createRoomAt = authSrc.indexOf('async createRoom(');
+    ok(createRoomAt >= 0, 'auth.js 可定位 createRoom 方法体');
+    if (createRoomAt >= 0) {
+      // createRoom 实现段（到下一个方法为止）：不能再碰 T.room 直插
+      const implEnd = authSrc.indexOf('async closeRoom(', createRoomAt);
+      const createRoomImpl = authSrc.slice(createRoomAt, implEnd < 0 ? undefined : implEnd);
+      ok(!/from\(T\.room\)/.test(createRoomImpl),
+        'auth.createRoom 不再直接 insert 房间表（poker_rooms 直插通道已收回）');
+      ok(/rpc\(\s*'poker_create_room'/.test(createRoomImpl),
+        'auth.createRoom 用 .rpc 单引号形态调 poker_create_room（check-cloud-migration 提取口径）');
+    }
+    // 建档 insert 只含昵称列：受限列（room_cards 等）不能由客户端塞（003 列权限收口）
+    ok(/insert\(\s*\{\s*nickname\s*:\s*DEFAULT_NICK\s*\}\s*\)/.test(authSrc),
+      '建档 insert 只有 { nickname: DEFAULT_NICK }（受限列不进客户端 insert，003 列权限对齐）');
+    ok(!/insert\(\s*\{[^}]*room_cards/.test(authSrc),
+      '任何 insert 片段都不含 room_cards（建档余额只能走 DEFAULT 12）');
   }
 
   const fs = require('fs');

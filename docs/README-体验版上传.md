@@ -54,7 +54,7 @@
 **自动化验证**（已在项目中提供，可随时跑）：
 
 ```bash
-npm test                               # 全量 12 个脚本 / 2580 项断言
+npm test                               # 全量 13 个脚本 / 2789 项断言
 node tests/test-core.js                # 引擎 372 项断言（或 npm run test:engine）
 ```
 

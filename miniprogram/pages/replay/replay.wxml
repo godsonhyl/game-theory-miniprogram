@@ -78,7 +78,8 @@
         <text class="hc-no">{{item.label}}</text>
         <text class="hc-net">{{item.net > 0 ? '+' + item.net : (item.net < 0 ? item.net : '±0')}}</text>
       </view>
-      <view class="hand-empty" wx:if="{{!roomLoading && roomHandCount === 0}}">暂无复盘（仅房主可看）</view>
+      <view class="hand-empty" wx:if="{{!roomLoading && !roomLoadError && roomHandCount === 0}}">暂无复盘（仅房主可看）</view>
+      <view class="hand-empty" wx:if="{{!roomLoading && roomLoadError}}">复盘加载失败，请稍后重试</view>
     </scroll-view>
     <view wx:if="{{roomLoading}}" class="room-loading">复盘加载中…</view>
 

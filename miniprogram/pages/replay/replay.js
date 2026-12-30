@@ -119,6 +119,7 @@ Page({
     roomMode: false,       // 是否房间复盘模式
     roomNo: '',            // 房间号
     roomLoading: false,    // 拉取复盘列表加载中
+    roomLoadError: false,  // 拉取失败（与「非房主暂无记录」区分：失败可提示重试，后者只能说明看不到）
     roomHandCount: 0,      // 房间内复盘局数
     handList: [],          // 每局摘要：{ key, label, handNo, net, isSummary }
     roomSelIdx: -1,        // 当前选中局索引
@@ -157,15 +158,27 @@ Page({
    * 房间复盘模式：进 ended 好友房触发（table 页 redirectTo 到此）。
    * 拉取该房间的全部云端复盘（poker_hand_replays），列出每一局供选择回看。
    * 仅房主可读（rpc 按 owner_id 校验）；非房主 rows 为空 → 显示「暂无复盘」。
+   *
+   * 拉取失败不得静默吞（review L2）：与「非房主查无记录」语义不同——前者
+   * 用户重试/查网络还有救，后者就是看不了。故 catch 里 console.error 留痕
+   * 并置 roomLoadError，wxml 据此显示「加载失败请重试」空态，而不是把
+   * 网络错误伪装成「暂无复盘（仅房主可看）」。
    */
   async _enterRoomMode(room) {
-    this.setData({ roomMode: true, roomNo: room, roomLoading: true });
+    this.setData({ roomMode: true, roomNo: room, roomLoading: true, roomLoadError: false });
     let rows = [];
     try { rows = await auth.listRoomReplays(room); }
-    catch (e) { rows = []; }
+    catch (e) {
+      // 失败与「查无记录」必须可区分：留日志 + 错误态（下方空态文案换「加载失败」）
+      console.error('[replay] 拉取房间复盘失败', JSON.stringify({
+        stage: 'room-replays', room: room, err: e && e.message
+      }));
+      this.setData({ roomLoading: false, roomLoadError: true, roomHandCount: 0, handList: [] });
+      return;
+    }
     this._roomRows = Array.isArray(rows) ? rows : [];
     if (!this._roomRows.length) {
-      this.setData({ roomLoading: false, roomHandCount: 0, handList: [] });
+      this.setData({ roomLoading: false, roomLoadError: false, roomHandCount: 0, handList: [] });
       return;
     }
     // 每局摘要：handNo / 我的净盈亏 / 胜负 / 时间（数组按 hand_no 升序）。
@@ -182,7 +195,7 @@ Page({
         createdAt: r.created_at
       };
     });
-    this.setData({ roomLoading: false, roomHandCount: handList.length, handList: handList });
+    this.setData({ roomLoading: false, roomLoadError: false, roomHandCount: handList.length, handList: handList });
     this._loadRoomHand(handList.length - 1);   // 默认选中最新一手
   },
 
