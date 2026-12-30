@@ -5060,13 +5060,19 @@ while (guard++ < 400) {
     ok(/let opponentFoldFreq = null/.test(tableSrc), 'scheduleAI 翻后弃牌率默认 null');
     ok(/const b = this\._postByTexture\[tex\]/.test(tableSrc),
       'scheduleAI 取当前纹理桶 _postByTexture[tex]');
-    ok(/opponentFoldFreq = b\.fold \/ postTotal/.test(tableSrc),
-      '样本≥3 折算当前纹理桶弃牌率 b.fold/postTotal');
+    ok(/b\.fold \/ nTex/.test(tableSrc), '当前纹理桶弃牌率观测值 b.fold/nTex');
+    ok(/b\.raise \/ nTex/.test(tableSrc), '当前纹理桶加注率观测值 b.raise/nTex');
+    // 阶段七：小样本向中性基线收缩，桶空时聚合兜底
+    ok(/_shrinkPostSignal\(obsFold, nUsed, 0\.5, 4\)/.test(tableSrc),
+      '弃牌率按样本量向中性基线 0.5 收缩（先验当量 4）');
+    ok(/_shrinkPostSignal\(obsAggro, nUsed, 0\.25, 4\)/.test(tableSrc),
+      '加注率按样本量向中性基线 0.25 收缩（先验当量 4）');
+    ok(/nAll >= 3/.test(tableSrc), '当前纹理桶空时回退两桶聚合兜底（nAll≥3）');
+    ok(/gAll\.fold \+ wAll\.fold/.test(tableSrc), '兜底聚合弃牌率 = 两桶 fold 合计');
+    ok(/gAll\.raise \+ wAll\.raise/.test(tableSrc), '兜底聚合加注率 = 两桶 raise 合计');
     ok(/opponentFoldFreq,/.test(tableSrc), 'aiDecide ctx 透传 opponentFoldFreq');
     // 阶段五：翻后加注率（侵略性）反制
     ok(/let opponentAggro = null/.test(tableSrc), 'scheduleAI 翻后加注率默认 null');
-    ok(/opponentAggro = b\.raise \/ postTotal/.test(tableSrc),
-      '样本≥3 折算当前纹理桶加注率 b.raise/postTotal');
     ok(/opponentAggro,/.test(tableSrc), 'aiDecide ctx 透传 opponentAggro');
 
     // ---- B1 位置因子行动序位（玩家审视 2026-10-17）----
@@ -5089,6 +5095,25 @@ while (guard++ < 400) {
       '人类紧（VPIP 低）：bot 放松且提诈唬（tight ' + tightPlayer.tight.toFixed(2) + ', bluff ' + tightPlayer.bluffFreq.toFixed(2) + ')');
     const nullBluff = cfg._adjustTightByVpip({ tight: 0.5, bluffFreq: null }, 0.45);
     ok(nullBluff.bluffFreq === null, 'bluffFreq 为 null 时保持 null（不凭空造值）');
+
+    // ---- 阶段七：小样本向中性基线收缩（经验贝叶斯，先验当量 K=4）----
+    const shrink = cfg._shrinkPostSignal;
+    ok(typeof shrink === 'function', 'pageCtx 定义 _shrinkPostSignal 收缩辅助');
+    ok(shrink(1, 0, 0.5, 4) === null, 'n=0 收缩返回 null（不反制）');
+    // 基线 0.5：w=n/(n+4)，n=3 → 3/7
+    ok(Math.abs(shrink(1, 3, 0.5, 4) - (0.5 + 0.5 * 3 / 7)) <= 1e-6,
+      '弃牌率观测全弃、n=3 向 0.5 收缩（弱信号）');
+    ok(Math.abs(shrink(0, 3, 0.5, 4) - (0.5 - 0.5 * 3 / 7)) <= 1e-6,
+      '弃牌率观测全留、n=3 向 0.5 收缩');
+    ok(Math.abs(shrink(1, 12, 0.5, 4) - 0.875) <= 1e-6,
+      '样本充足 n=12 趋近观测值 1（w=0.75 → 0.875）');
+    ok(shrink(1, 3, 0.5, 4) < shrink(1, 12, 0.5, 4),
+      '样本量增大，收缩值单调趋近观测极端值');
+    // 加注率基线 0.25（引擎中性区间中点）
+    ok(Math.abs(shrink(1, 3, 0.25, 4) - (0.25 + 0.75 * 3 / 7)) <= 1e-6,
+      '加注率观测全加注、n=3 向 0.25 收缩');
+    ok(shrink(1, 100, 0.5, 4) <= 1 && shrink(0, 100, 0.5, 4) >= 0,
+      '收缩结果 clamp 在 [0,1]');
   }
 
   /* ---------- 回归：AI 对战「还没点准备就绪，牌局就自己开始了」 ----------

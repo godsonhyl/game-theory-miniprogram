@@ -3634,6 +3634,18 @@ Page({
     }
     return adjusted;
   },
+  /**
+   * 阶段七：小样本向中性基线收缩（经验贝叶斯，先验当量 priorK）。
+   * 观测比例 obs 在 n 手样本下，按 w = n/(n+priorK) 向 baseline 回归：样本越少
+   * 越贴近引擎不调整的中性基准，压制小样本极端值误导；样本充足时趋近观测值。
+   * n≤0 返回 null（不反制）。fold 中性基线 0.5（乘子 1.0），aggro 中性 0.25。
+   */
+  _shrinkPostSignal(obs, n, baseline, priorK) {
+    if (!n || n <= 0) return null;
+    const w = n / (n + priorK);
+    const v = baseline + (obs - baseline) * w;
+    return Math.max(0, Math.min(1, v));
+  },
 
   /**
    * 推进下一个行动者：轮到我时起计时器，否则排 AI。
@@ -6040,14 +6052,25 @@ Page({
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
           // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。
           opponentTendency = humanVpip;
-          // 阶段六：按当前牌面纹理取 dry/wet 桶；桶内样本≥3 才折算弃牌率/加注率，
-          // 不足则为 null（本纹理不反制），不跨纹理混用。
+          // 阶段六/七：按当前牌面纹理取 dry/wet 桶。桶内有样本即用桶值（保持纹理隔离）；
+          // 桶内 0 手才回退两桶聚合兜底（该纹理完全无数据）。观测比例按样本量向中性
+          // 基线收缩（_shrinkPostSignal），小样本弱信号、大样本趋近观测值；都不足为 null。
           const tex = P.boardTexture(game.board);
           const b = this._postByTexture[tex];
-          const postTotal = b.fold + b.call + b.raise;
-          if (postTotal >= 3) {
-            opponentFoldFreq = b.fold / postTotal;
-            opponentAggro = b.raise / postTotal;
+          const nTex = b.fold + b.call + b.raise;
+          const gAll = this._postByTexture.dry;
+          const wAll = this._postByTexture.wet;
+          const nAll = gAll.fold + gAll.call + gAll.raise + wAll.fold + wAll.call + wAll.raise;
+          let obsFold = null, obsAggro = null, nUsed = 0;
+          if (nTex >= 1) {
+            obsFold = b.fold / nTex; obsAggro = b.raise / nTex; nUsed = nTex;
+          } else if (nAll >= 3) {
+            obsFold = (gAll.fold + wAll.fold) / nAll;
+            obsAggro = (gAll.raise + wAll.raise) / nAll; nUsed = nAll;
+          }
+          if (obsFold !== null) {
+            opponentFoldFreq = this._shrinkPostSignal(obsFold, nUsed, 0.5, 4);
+            opponentAggro = this._shrinkPostSignal(obsAggro, nUsed, 0.25, 4);
           }
         }
         const d = P.aiDecide({
