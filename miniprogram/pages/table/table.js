@@ -5507,6 +5507,10 @@ Page({
     if (this.data.allinConfirm) { this.setData({ allinConfirm: false }); this.clearAllinTimer(); }
     // 批⑨：act 前 street 快照——game.act() 可能触发街推进，翻前计数必须取推进前的 street
     const streetBefore = game.street;
+    // 阶段六修复（2026-12-30）：纹理同样必须在 act 前快照——game.act() 同步推进下一街
+    // （nextStreet/skipToShowdown 会往 game.board 追加牌），收街的 call/allin 若在 act 后取
+    // boardTexture(game.board)，读到的是下一街牌面（flop dry → turn wet 翻转即错桶）。
+    const texBefore = P.boardTexture(game.board);
     const legalBefore = game.legalActions(this.mySeat);
     const toCallBefore = legalBefore ? legalBefore.toCall : 0;
     const res = game.act(this.mySeat, action, amount);
@@ -5522,10 +5526,9 @@ Page({
       this._humanActedThisHand = true;
     }
     // 阶段四/五/六：翻后面对下注动作计数（toCallBefore>0），按牌面纹理 dry/wet 分桶。
-    // check/过牌发生在 toCall=0，不计入分母。
+    // check/过牌发生在 toCall=0，不计入分母。纹理取 act 前的 texBefore（见上）。
     if (this.mode === 'ai' && streetBefore !== P.STREET.PREFLOP && toCallBefore > 0) {
-      const tex = P.boardTexture(game.board);
-      const bucket = this._postByTexture[tex];
+      const bucket = this._postByTexture[texBefore];
       if (action === 'fold') bucket.fold++;
       else if (action === 'call') bucket.call++;
       else if (action === 'raise' || action === 'allin') bucket.raise++;

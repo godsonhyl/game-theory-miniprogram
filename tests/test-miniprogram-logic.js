@@ -5033,6 +5033,18 @@ while (guard++ < 400) {
       'table.js 翻前自愿入池计 call/raise/allin（blind/check 不计）');
     ok(/_humanActedThisHand\s*=\s*true/.test(tableSrc),
       'table.js 翻前任意动作设 _humanActedThisHand=true（startHand 边界累加用）');
+    // 阶段六修复（2026-12-30）：纹理快照必须先于 game.act()（act 同步推进下一街改 board），
+    // 桶取 act 前快照 texBefore，绝不能在 act 之后重新读 game.board 判纹理。
+    ok(/const texBefore = P\.boardTexture\(game\.board\)/.test(tableSrc),
+      'doAct act 前快照 texBefore = boardTexture(game.board)');
+    ok(/const bucket = this\._postByTexture\[texBefore\]/.test(tableSrc),
+      'doAct 按 act 前快照 texBefore 取纹理桶（防 act 推进街后错桶）');
+    {
+      const actIdx = tableSrc.indexOf('const res = game.act(this.mySeat, action, amount)');
+      const texIdx = tableSrc.indexOf('const texBefore = P.boardTexture(game.board)');
+      ok(actIdx > 0 && texIdx > 0 && texIdx < actIdx,
+        'doAct texBefore 快照先于 game.act() 调用（行序锁死）');
+    }
     // 阶段四：翻后面对下注动作计数
     ok(/P\.boardTexture\(game\.board\)/.test(tableSrc), 'doAct 按 boardTexture 取纹理桶');
     ok(/bucket\.fold\+\+/.test(tableSrc), 'doAct 翻后弃牌计入纹理桶 fold++');
@@ -5661,6 +5673,63 @@ while (guard++ < 400) {
       'sngStore 最新一场置顶（实际 ' + (sngStore.list()[0] || {}).id + '）');
     ok(sngStore.save({ id: 113, rows: [] }) === false, 'sngStore 拒绝空名次表（rows 为空）');
     sngStore.clear();
+  }
+
+  /* ---------- 行为：阶段六纹理分桶取 act 前快照（2026-12-30 修复回归）----------
+   * 病根：doAct 在 game.act() 之后才调 P.boardTexture(game.board)；而 game.act()
+   * 同步推进下一街（nextStreet / skipToShowdown 往 board 追加牌），收街的
+   * call/allin 读到的是下一街牌面（如 flop 干面跟注收街 → turn 发第三张同花
+   * 变 wet）被记进错误纹理桶。800 手模拟里 402 次翻后面对下注动作有 42 次
+   * （10.4%）因此错桶（38 call + 4 allin）。
+   * 修复：act 前快照 texBefore，桶按 texBefore 计。
+   * 这里构造确定性局面：flop = 2♠ 7♠ K♣（dry），对手已下注 20，我跟注收街 →
+   * turn 发 5♠（三同花 wet）。断言计入 dry 桶而非 wet。 */
+  {
+    const prevScheduleAI = pageCtx.scheduleAI;
+    const prevStartTimer = pageCtx.startTimer;
+    pageCtx.scheduleAI = () => {};     // 避免 plan 外的 AI 定时器在断言途中改状态
+    pageCtx.startTimer = () => {};
+    pageCtx.onLoad({});                // AI 桌
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 0 } } });
+    pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+    pageCtx.startGame();
+    const gTex = pageCtx.requireGame();
+    const meTex = gTex && gTex.seatOf(pageCtx.mySeat);
+    const oppTex = gTex && gTex.players.filter(p => p.seat !== pageCtx.mySeat)[0];
+    ok(!!gTex && !!meTex && !!oppTex, '前置：AI 桌已开局，拿到我与对手');
+    if (gTex && meTex && oppTex) {
+      const dryFlop = [P.cardId(0, 0), P.cardId(5, 0), P.cardId(11, 1)]; // 2♠ 7♠ K♣
+      const wetTurn = P.cardId(3, 0);                                    // 5♠ → 三同花
+      ok(P.boardTexture(dryFlop) === 'dry' && P.boardTexture(dryFlop.concat(wetTurn)) === 'wet',
+        '前置：flop 2♠7♠K♣ dry，turn 5♠ 后 wet');
+      // 确定性 2 人翻后局面：我面对 20 下注（toCall=20），对手已 actedBet=当前注
+      gTex.players.forEach(p => { p.folded = false; p.allIn = false; p.sittingOut = false; });
+      gTex.board.length = 0;
+      dryFlop.forEach(c => gTex.board.push(c));
+      gTex.street = P.STREET.FLOP;
+      gTex.deck = [wetTurn];           // 下一张必然是 turn 5♠
+      gTex.result = null;
+      gTex.currentBet = 20;
+      gTex.minRaise = 20;
+      gTex.actionSeat = pageCtx.mySeat;
+      meTex.bet = 0; meTex.actedBet = null; meTex.stack = 1000; meTex.canRaise = true;
+      oppTex.bet = 20; oppTex.actedBet = 20; oppTex.stack = 1000; oppTex.canRaise = true;
+      pageCtx._postByTexture = { dry: { fold: 0, call: 0, raise: 0 }, wet: { fold: 0, call: 0, raise: 0 } };
+
+      // ⚠️ 早前用例（全下二次确认块）把 pageCtx.doAct 桩成了记录器且未还原，
+      // 这里直接调原始 cfg.doAct 并绑到 pageCtx，确保走真实提交 + 计数路径。
+      cfg.doAct.call(pageCtx, 'call', 0, '跟注', 'act-c');
+
+      ok(gTex.board.length === 4 && P.boardTexture(gTex.board) === 'wet',
+        'act 后 board 推进到 turn 且为 wet（修复前 act 后才读纹理 → 必错桶），实际 ' +
+        P.boardTexture(gTex.board) + ' len=' + gTex.board.length);
+      ok(pageCtx._postByTexture.dry.call === 1 && pageCtx._postByTexture.wet.call === 0,
+        '★ 收街跟注按 act 前纹理计入 dry 桶（旧口径会记进 wet），实际 ' +
+        JSON.stringify(pageCtx._postByTexture));
+    }
+    pageCtx.scheduleAI = prevScheduleAI;
+    pageCtx.startTimer = prevStartTimer;
+    pageCtx.onEnterBackground();       // 停掉本块拉起的定时器，不污染后续块
   }
 
   /* ---------- 输出 ---------- */
