@@ -558,6 +558,13 @@ Page({
       dry: { fold: 0, call: 0, raise: 0 },
       wet: { fold: 0, call: 0, raise: 0 }
     };
+    // 阶段九：翻后面对下注动作再按街道分桶——flop 听牌多反应宽，river 成牌确定、
+    // 诈唬更少。与纹理桶并行记录；折算时当前街桶优先，不足回退纹理桶、再回退聚合。
+    this._postByStreet = {
+      flop: { fold: 0, call: 0, raise: 0 },
+      turn: { fold: 0, call: 0, raise: 0 },
+      river: { fold: 0, call: 0, raise: 0 }
+    };
     this.chatSeq = this.chatSeq || 0;
     // #14 批二：动作文案渲染态（座位 → { text, cls }）。三端统一存储——
     // AI 端 scheduleAI 写、房主端 applyFriendAction 写（看好友）、镜像端
@@ -5525,13 +5532,15 @@ Page({
       if (action === 'call' || action === 'raise' || action === 'allin') this._humanVpipCount++;
       this._humanActedThisHand = true;
     }
-    // 阶段四/五/六：翻后面对下注动作计数（toCallBefore>0），按牌面纹理 dry/wet 分桶。
-    // check/过牌发生在 toCall=0，不计入分母。纹理取 act 前的 texBefore（见上）。
+    // 阶段四/五/六/九：翻后面对下注动作计数（toCallBefore>0），按纹理 dry/wet 与街道
+    // flop/turn/river 双桶并行记录。check/过牌发生在 toCall=0，不计入分母。纹理取 act 前
+    // 的 texBefore（见上）；街道取 act 前快照 streetBefore，同为 act 前口径。
     if (this.mode === 'ai' && streetBefore !== P.STREET.PREFLOP && toCallBefore > 0) {
       const bucket = this._postByTexture[texBefore];
-      if (action === 'fold') bucket.fold++;
-      else if (action === 'call') bucket.call++;
-      else if (action === 'raise' || action === 'allin') bucket.raise++;
+      const sBucket = this._postByStreet[streetBefore];
+      if (action === 'fold') { bucket.fold++; sBucket.fold++; }
+      else if (action === 'call') { bucket.call++; sBucket.call++; }
+      else if (action === 'raise' || action === 'allin') { bucket.raise++; sBucket.raise++; }
     }
     myActText = text;
     myActCls = cls;
@@ -6055,17 +6064,22 @@ Page({
           aiStyle = this._adjustTightByVpip(p.style, humanVpip);
           // 翻后对手范围倾向：紧/松折算传给引擎，供诈唬频率与跟注线轻量反制。
           opponentTendency = humanVpip;
-          // 阶段六/七：按当前牌面纹理取 dry/wet 桶。桶内有样本即用桶值（保持纹理隔离）；
-          // 桶内 0 手才回退两桶聚合兜底（该纹理完全无数据）。观测比例按样本量向中性
-          // 基线收缩（_shrinkPostSignal），小样本弱信号、大样本趋近观测值；都不足为 null。
+          // 阶段六/七/九：取桶优先级——当前街桶(flop/turn/river) → 当前纹理桶(dry/wet) →
+          // 两桶聚合兜底。街桶有样本即用街桶（街特异性最强）；不足回退纹理桶；再不足聚合。
+          // 观测比例按样本量向中性基线收缩（_shrinkPostSignal），小样本弱信号、大样本趋近
+          // 观测值；都不足为 null。
           const tex = P.boardTexture(game.board);
+          const s = this._postByStreet[game.street];
+          const nStreet = s ? s.fold + s.call + s.raise : 0;
           const b = this._postByTexture[tex];
           const nTex = b.fold + b.call + b.raise;
           const gAll = this._postByTexture.dry;
           const wAll = this._postByTexture.wet;
           const nAll = gAll.fold + gAll.call + gAll.raise + wAll.fold + wAll.call + wAll.raise;
           let obsFold = null, obsAggro = null, nUsed = 0;
-          if (nTex >= 1) {
+          if (nStreet >= 1) {
+            obsFold = s.fold / nStreet; obsAggro = s.raise / nStreet; nUsed = nStreet;
+          } else if (nTex >= 1) {
             obsFold = b.fold / nTex; obsAggro = b.raise / nTex; nUsed = nTex;
           } else if (nAll >= 3) {
             obsFold = (gAll.fold + wAll.fold) / nAll;

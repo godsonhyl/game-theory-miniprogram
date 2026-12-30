@@ -5003,6 +5003,11 @@ while (guard++ < 400) {
     ok(/_postByTexture\s*=\s*\{/.test(tableSrc), 'table.js onLoad 初始化 _postByTexture 纹理分桶');
     ok(/dry:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'dry 桶 fold/call/raise 归零');
     ok(/wet:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'wet 桶 fold/call/raise 归零');
+    // 阶段九：街道分桶 flop/turn/river
+    ok(/_postByStreet\s*=\s*\{/.test(tableSrc), 'table.js onLoad 初始化 _postByStreet 街道分桶');
+    ok(/flop:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'flop 桶 fold/call/raise 归零');
+    ok(/turn:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'turn 桶 fold/call/raise 归零');
+    ok(/river:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'river 桶 fold/call/raise 归零');
 
     // ---- _adjustTightByVpip 方法 ----
     ok(/_adjustTightByVpip\s*\(/.test(tableSrc), 'table.js 定义 _adjustTightByVpip 方法');
@@ -5050,6 +5055,11 @@ while (guard++ < 400) {
     ok(/bucket\.fold\+\+/.test(tableSrc), 'doAct 翻后弃牌计入纹理桶 fold++');
     ok(/bucket\.call\+\+/.test(tableSrc), 'doAct 翻后跟注计入纹理桶 call++');
     ok(/bucket\.raise\+\+/.test(tableSrc), 'doAct 翻后加注计入纹理桶 raise++');
+    ok(/const sBucket = this\._postByStreet\[streetBefore\]/.test(tableSrc),
+      'doAct 按 act 前快照 streetBefore 取街道桶');
+    ok(/sBucket\.fold\+\+/.test(tableSrc), '翻后弃牌同步计入街道桶 fold++');
+    ok(/sBucket\.call\+\+/.test(tableSrc), '翻后跟注同步计入街道桶 call++');
+    ok(/sBucket\.raise\+\+/.test(tableSrc), '翻后加注同步计入街道桶 raise++');
 
     // ---- startHand 边界累加 ----
     ok(/_humanVpipHands\+\+/.test(tableSrc),
@@ -5070,10 +5080,16 @@ while (guard++ < 400) {
       'aiDecide ctx 透传 opponentTendency');
     // 阶段四：翻后弃牌率反制
     ok(/let opponentFoldFreq = null/.test(tableSrc), 'scheduleAI 翻后弃牌率默认 null');
+    // 阶段九：街桶优先 → 纹理桶 → 聚合兜底
+    ok(/const s = this\._postByStreet\[game\.street\]/.test(tableSrc),
+      'scheduleAI 取当前街桶 _postByStreet[game.street]');
+    ok(/nStreet >= 1/.test(tableSrc), '街桶有样本优先用街桶（nStreet≥1）');
+    ok(/s\.fold \/ nStreet/.test(tableSrc), '街桶弃牌率观测值 s.fold/nStreet');
+    ok(/s\.raise \/ nStreet/.test(tableSrc), '街桶加注率观测值 s.raise/nStreet');
     ok(/const b = this\._postByTexture\[tex\]/.test(tableSrc),
-      'scheduleAI 取当前纹理桶 _postByTexture[tex]');
-    ok(/b\.fold \/ nTex/.test(tableSrc), '当前纹理桶弃牌率观测值 b.fold/nTex');
-    ok(/b\.raise \/ nTex/.test(tableSrc), '当前纹理桶加注率观测值 b.raise/nTex');
+      'scheduleAI 街桶不足时回退当前纹理桶 _postByTexture[tex]');
+    ok(/b\.fold \/ nTex/.test(tableSrc), '纹理桶弃牌率观测值 b.fold/nTex');
+    ok(/b\.raise \/ nTex/.test(tableSrc), '纹理桶加注率观测值 b.raise/nTex');
     // 阶段七：小样本向中性基线收缩，桶空时聚合兜底
     ok(/_shrinkPostSignal\(obsFold, nUsed, 0\.5, 4\)/.test(tableSrc),
       '弃牌率按样本量向中性基线 0.5 收缩（先验当量 4）');
@@ -5730,6 +5746,51 @@ while (guard++ < 400) {
     pageCtx.scheduleAI = prevScheduleAI;
     pageCtx.startTimer = prevStartTimer;
     pageCtx.onEnterBackground();       // 停掉本块拉起的定时器，不污染后续块
+  }
+
+  /* ---------- 行为：阶段九街道分桶（2026-12-30）----------
+   * 翻后面对下注的动作按街记入 flop/turn/river 桶。构造 flop 跟注收街的确定性局面，
+   * 断言计入 flop 桶而非 turn/river。街桶与纹理桶并行，互不覆盖。 */
+  {
+    const prevScheduleAI = pageCtx.scheduleAI;
+    const prevStartTimer = pageCtx.startTimer;
+    pageCtx.scheduleAI = () => {};
+    pageCtx.startTimer = () => {};
+    pageCtx.onLoad({});
+    pageCtx.chooseSeat({ currentTarget: { dataset: { seat: 0 } } });
+    pageCtx.confirmBuyIn({ currentTarget: { dataset: { amt: '1000' } } });
+    pageCtx.startGame();
+    const gSt = pageCtx.requireGame();
+    const meSt = gSt && gSt.seatOf(pageCtx.mySeat);
+    const oppSt = gSt && gSt.players.filter(p => p.seat !== pageCtx.mySeat)[0];
+    ok(!!gSt && !!meSt && !!oppSt, '前置：阶段九局面已开局，拿到我与对手');
+    if (gSt && meSt && oppSt) {
+      const flop = [P.cardId(0, 0), P.cardId(5, 0), P.cardId(11, 1)]; // 2♠ 7♠ K♣
+      const turnCard = P.cardId(3, 0);                              // 5♠
+      gSt.players.forEach(p => { p.folded = false; p.allIn = false; p.sittingOut = false; });
+      gSt.board.length = 0;
+      flop.forEach(c => gSt.board.push(c));
+      gSt.street = P.STREET.FLOP;
+      gSt.deck = [turnCard];
+      gSt.result = null;
+      gSt.currentBet = 20;
+      gSt.minRaise = 20;
+      gSt.actionSeat = pageCtx.mySeat;
+      meSt.bet = 0; meSt.actedBet = null; meSt.stack = 1000; meSt.canRaise = true;
+      oppSt.bet = 20; oppSt.actedBet = 20; oppSt.stack = 1000; oppSt.canRaise = true;
+      pageCtx._postByStreet = {
+        flop: { fold: 0, call: 0, raise: 0 },
+        turn: { fold: 0, call: 0, raise: 0 },
+        river: { fold: 0, call: 0, raise: 0 }
+      };
+      cfg.doAct.call(pageCtx, 'call', 0, '跟注', 'act-street');
+      ok(pageCtx._postByStreet.flop.call === 1 &&
+         pageCtx._postByStreet.turn.call === 0 && pageCtx._postByStreet.river.call === 0,
+        '★ flop 跟注计入 flop 桶，turn/river 桶为空，实际 ' + JSON.stringify(pageCtx._postByStreet));
+    }
+    pageCtx.scheduleAI = prevScheduleAI;
+    pageCtx.startTimer = prevStartTimer;
+    pageCtx.onEnterBackground();
   }
 
   /* ---------- 输出 ---------- */
