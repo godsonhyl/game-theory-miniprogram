@@ -21,6 +21,7 @@ const advisor = require('../../utils/advisor');   // AI 教学提示文案（起
 const botProfiles = require('../../utils/bot-profiles'); // AI 角色档案：9 角色 style + 台词 + 马脚（批② + 2026-12-29 补齐 9 人）
 const styleAnalyzer = require('../../utils/style-analyzer'); // 风格分析：analyzeOpponent 给对手画像页用（批⑥）
 const tableFormat = require('../../utils/table-format'); // 纯展示格式化/动作文案（盲注级/筹码/倒计时/行动标签/牌码）
+const opponentSignal = require('../../utils/opponent-signal'); // 对手读数反制信号折算（VPIP 调紧/小样本收缩）
 
 /**
  * 单次行动倒计时（秒）：计时环按此值计算进度，且在远端模式下与
@@ -3636,34 +3637,18 @@ Page({
   },
 
   /**
-   * 批⑨：根据人类滚动 VPIP 调整 AI 风格 tight 值（零引擎改动，纯包装层）。
-   * 引擎 aiDecide 翻前用 style.tight（现口径 threshold = 13 + tight*10，tight 越大门槛越高），此处构造调整后的 style 副本传入。
-   * 基准 0.28 与 style-analyzer VPIP_LOOSE 一致；delta=(humanVpip-0.28)*0.5。
-   * 人类 VPIP 高（松）→ delta 正 → bot 收紧（不陪松玩家）；人类 VPIP 低（紧）→ delta 负 → bot 放松（多偷池）。
-   * 纯算术，不调用概率路径（rnd()/rng.float()），不修改 baseStyle 原对象（Object.assign 副本）。 */
+   * 批⑨：根据人类滚动 VPIP 调整 AI 风格 tight 值（实现见 utils/opponent-signal）。
+   * 纯算术、不修改 baseStyle 原对象；转发保留同名方法供既有调用点与行为级测试使用。
+   */
   _adjustTightByVpip(baseStyle, humanVpip) {
-    const adjusted = Object.assign({}, baseStyle);
-    const delta = (humanVpip - 0.28) * 0.5;
-    adjusted.tight = Math.max(0, Math.min(1, baseStyle.tight + delta));
-    // 读人反制扩展：人类松（高 VPIP）爱跟注 → 诈唬不划算，bot 降诈唬；
-    // 人类紧/易弃（低 VPIP）→ 容易偷下，bot 提诈唬。方向与 tight 镜像。
-    // bluffFreq 为 null（走引擎兜底系数）时不凭空造值，保持 null。
-    if (baseStyle.bluffFreq != null) {
-      adjusted.bluffFreq = Math.max(0, Math.min(1, baseStyle.bluffFreq - delta * 0.6));
-    }
-    return adjusted;
+    return opponentSignal.adjustTightByVpip(baseStyle, humanVpip);
   },
   /**
-   * 阶段七：小样本向中性基线收缩（经验贝叶斯，先验当量 priorK）。
-   * 观测比例 obs 在 n 手样本下，按 w = n/(n+priorK) 向 baseline 回归：样本越少
-   * 越贴近引擎不调整的中性基准，压制小样本极端值误导；样本充足时趋近观测值。
-   * n≤0 返回 null（不反制）。fold 中性基线 0.5（乘子 1.0），aggro 中性 0.25。
+   * 阶段七：小样本向中性基线收缩（经验贝叶斯；实现见 utils/opponent-signal）。
+   * 转发保留同名方法供既有调用点与行为级测试使用。
    */
   _shrinkPostSignal(obs, n, baseline, priorK) {
-    if (!n || n <= 0) return null;
-    const w = n / (n + priorK);
-    const v = baseline + (obs - baseline) * w;
-    return Math.max(0, Math.min(1, v));
+    return opponentSignal.shrinkPostSignal(obs, n, baseline, priorK);
   },
 
   /**

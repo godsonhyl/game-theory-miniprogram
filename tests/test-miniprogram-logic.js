@@ -5023,18 +5023,22 @@ while (guard++ < 400) {
     ok(/river:\s*\{\s*fold: 0, call: 0, raise: 0 \}/.test(tableSrc), 'river 桶 fold/call/raise 归零');
 
     // ---- _adjustTightByVpip 方法 ----
+    // _adjustTightByVpip/_shrinkPostSignal 实现已抽到 utils/opponent-signal.js
+    // （table.js 同名薄转发）；副本/基准/clamp/纯算术等实现细节断言改查模块源码，
+    // 签名定义与调用点仍锁 table.js。
+    const signalSrc = fs.readFileSync(path.join(MP, 'utils', 'opponent-signal.js'), 'utf8');
     ok(/_adjustTightByVpip\s*\(/.test(tableSrc), 'table.js 定义 _adjustTightByVpip 方法');
-    ok(/Object\.assign\(\{\},\s*baseStyle\)/.test(tableSrc),
-      'table.js _adjustTightByVpip 用 Object.assign 副本（不修改 p.style 原对象）');
-    ok(/0\.28/.test(tableSrc), 'table.js VPIP 基准 0.28（与 style-analyzer VPIP_LOOSE 一致）');
-    ok(/Math\.max\(0,\s*Math\.min\(1,/.test(tableSrc) || /Math\.min\(1,\s*Math\.max\(0,/.test(tableSrc),
-      'table.js _adjustTightByVpip clamp01 限制 tight ∈[0,1]');
-    // 概率守卫：_adjustTightByVpip 内禁止调用 rnd()/rng.float()（纯算术）
-    const adjMatch = tableSrc.match(/_adjustTightByVpip\(baseStyle,\s*humanVpip\)\s*\{[\s\S]*?\n\s*\}/);
-    ok(!!adjMatch, 'table.js _adjustTightByVpip 函数体可定位');
+    ok(/Object\.assign\(\{\},\s*baseStyle\)/.test(signalSrc),
+      'opponent-signal adjustTightByVpip 用 Object.assign 副本（不修改原对象）');
+    ok(/0\.28/.test(signalSrc), 'VPIP 基准 0.28（与 style-analyzer VPIP_LOOSE 一致）');
+    ok(/Math\.max\(0,\s*Math\.min\(1,/.test(signalSrc) || /Math\.min\(1,\s*Math\.max\(0,/.test(signalSrc),
+      'adjustTightByVpip clamp01 限制 tight ∈[0,1]');
+    // 概率守卫：adjustTightByVpip 内禁止调用 rnd()/rng.float()（纯算术）
+    const adjMatch = signalSrc.match(/adjustTightByVpip\(baseStyle,\s*humanVpip\)\s*\{[\s\S]*?\n\s*\}/);
+    ok(!!adjMatch, 'opponent-signal adjustTightByVpip 函数体可定位');
     if (adjMatch) {
       ok(!/rnd\(\)|rng\.float\(\)/.test(adjMatch[0]),
-        'table.js _adjustTightByVpip 纯算术，无 rnd()/rng.float() 概率调用');
+        'adjustTightByVpip 纯算术，无 rnd()/rng.float() 概率调用');
     }
 
     // ---- expert 门控 ----
