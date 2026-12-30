@@ -5778,6 +5778,7 @@ while (guard++ < 400) {
       gSt.actionSeat = pageCtx.mySeat;
       meSt.bet = 0; meSt.actedBet = null; meSt.stack = 1000; meSt.canRaise = true;
       oppSt.bet = 20; oppSt.actedBet = 20; oppSt.stack = 1000; oppSt.canRaise = true;
+      pageCtx._postByTexture = { dry: { fold: 0, call: 0, raise: 0 }, wet: { fold: 0, call: 0, raise: 0 } };
       pageCtx._postByStreet = {
         flop: { fold: 0, call: 0, raise: 0 },
         turn: { fold: 0, call: 0, raise: 0 },
@@ -5787,6 +5788,9 @@ while (guard++ < 400) {
       ok(pageCtx._postByStreet.flop.call === 1 &&
          pageCtx._postByStreet.turn.call === 0 && pageCtx._postByStreet.river.call === 0,
         '★ flop 跟注计入 flop 桶，turn/river 桶为空，实际 ' + JSON.stringify(pageCtx._postByStreet));
+      ok(pageCtx._postByTexture.dry.call === 1 && pageCtx._postByTexture.wet.call === 0,
+        '★ 同一动作并行计入纹理桶 dry（flop 2♠7♠K♣ dry），wet 桶为空，实际 ' +
+        JSON.stringify(pageCtx._postByTexture));
     }
     pageCtx.scheduleAI = prevScheduleAI;
     pageCtx.startTimer = prevStartTimer;
